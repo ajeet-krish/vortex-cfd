@@ -4,5 +4,6 @@
   "budget": {
     "backend": "auto",
     "gpu_duty": 0.6
-  }
+  },
+  "approvals": ["9157830e19425ab050290e81ec00a64a92d47634767a4f96416c48c546be4999"]
 }

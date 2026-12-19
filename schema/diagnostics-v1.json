@@ -5,488 +5,708 @@
       "code": "approval_mismatch",
       "kind": "error",
       "severity": "error",
-      "message_template": "approval mismatch: see message",
+      "message_template": "approval does not match the resolved plan hash",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "run vortex plan again, review the resolved plan, and approve the new plan_hash",
       "exit_code": 4
     },
     {
       "code": "approval_required",
       "kind": "error",
       "severity": "error",
-      "message_template": "approval required: see message",
+      "message_template": "run requires explicit approval tied to the exact plan hash",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "run vortex plan <input> --json, review it, then run with --approve <plan_hash>",
       "exit_code": 4
     },
     {
       "code": "backend_declined",
       "kind": "warning",
       "severity": "warning",
-      "message_template": "warning backend declined",
+      "message_template": "GPU backend was requested but declined; the CPU backend ran",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "review the warning and adjust the case or backend as indicated",
+      "suggested_action": "check conventions.backend_used; use --backend cpu explicitly or change the case option that declines the GPU",
       "exit_code": null
     },
     {
       "code": "backend_disclosure",
       "kind": "check",
       "severity": "info",
-      "message_template": "verification check backend_disclosure",
+      "message_template": "verification check: backend actually used is reported",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "review the verification checks in result.json",
+      "suggested_action": "read verification.checks backend_disclosure in result.json",
       "exit_code": null
     },
     {
       "code": "backend_mapped_to_lbm",
       "kind": "warning",
       "severity": "warning",
-      "message_template": "warning backend mapped to lbm",
+      "message_template": "case backend has no dedicated CLI solver; the LBM path runs from the case dimension",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "review the warning and adjust the case or backend as indicated",
+      "suggested_action": "set case.backend to GpuLbm to make the LBM intent explicit",
       "exit_code": null
+    },
+    {
+      "code": "boundary_target_unsupported",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "boundary target patch is not mapped by the solver",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "set target_patch to the supported face: west for inlet, east for outlet, north or top for a moving lid",
+      "exit_code": 2
+    },
+    {
+      "code": "boundary_unsupported",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "boundary kind is not mapped by the selected solver",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "use a supported boundary kind; HeatFlux is replaced by case.thermal wall_temp/wall_bc, Symmetry by SlipWall or quarter_symmetry",
+      "exit_code": 2
+    },
+    {
+      "code": "boundary_value_unsupported",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "declared boundary value differs from the value the solver applies",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "set the case fluid velocity or lid speed to the intended value and align the boundary entries",
+      "exit_code": 2
+    },
+    {
+      "code": "boundary_wall_mismatch",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "boundary wall kind disagrees with case.wall_treatment",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "set case.wall_treatment and the SlipWall or NoSlipWall entries to the same wall condition",
+      "exit_code": 2
     },
     {
       "code": "empty_batch",
       "kind": "error",
       "severity": "error",
-      "message_template": "empty batch: see message",
+      "message_template": "batch manifest has no jobs",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "add at least one job path to jobs in the batch file",
       "exit_code": 2
     },
     {
       "code": "empty_grid",
       "kind": "error",
       "severity": "error",
-      "message_template": "empty grid: see message",
+      "message_template": "grid has zero cells",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
-      "exit_code": null
+      "suggested_action": "set case.grid nx, ny (and nz for 3D) to positive values",
+      "exit_code": 2
     },
     {
       "code": "force_convergence",
       "kind": "check",
       "severity": "info",
-      "message_template": "verification check force_convergence",
+      "message_template": "verification check: windowed force drift within tolerance",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "review the verification checks in result.json",
+      "suggested_action": "read verification.checks force_convergence detail and the suggested actions in result.json",
       "exit_code": null
     },
     {
       "code": "force_not_converged",
       "kind": "diagnostic",
       "severity": "warning",
-      "message_template": "force not converged",
+      "message_template": "force coefficients did not settle within the averaging tolerance",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "follow suggested_actions in the result document and re-run vortex plan before a new approved run",
+      "suggested_action": "increase steps or the averaging window, then plan and approve a new run",
       "exit_code": null
     },
     {
       "code": "fsi_export_unavailable",
       "kind": "error",
       "severity": "error",
-      "message_template": "fsi export unavailable: see message",
+      "message_template": "FSI export is a contract boundary only and is not executable in this release",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "remove analysis fsi_export or map surface fields from a finished run",
       "exit_code": 2
     },
     {
       "code": "gpu_busy",
       "kind": "error",
       "severity": "error",
-      "message_template": "gpu busy: see message",
+      "message_template": "GPU locked by another live job",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "rerun with --wait, or wait for the holder PID to finish",
       "exit_code": 4
     },
     {
       "code": "grid_below_minimum",
       "kind": "warning",
       "severity": "warning",
-      "message_template": "warning grid below minimum",
+      "message_template": "grid dimensions are below the solver minimum and will be clamped",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "review the warning and adjust the case or backend as indicated",
+      "suggested_action": "raise grid nx, ny (and nz) to at least the solver minimum",
       "exit_code": null
     },
     {
       "code": "grid_too_large",
       "kind": "error",
       "severity": "error",
-      "message_template": "grid too large: see message",
+      "message_template": "grid exceeds the 4096 cells per axis limit",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
-      "exit_code": null
+      "suggested_action": "reduce grid dimensions below 4096 per axis",
+      "exit_code": 2
     },
     {
       "code": "invalid_args",
       "kind": "error",
       "severity": "error",
-      "message_template": "invalid args: see message",
+      "message_template": "invalid command line arguments",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "run vortex --help and fix the named flag or value",
       "exit_code": 2
     },
     {
       "code": "invalid_budget",
       "kind": "error",
       "severity": "error",
-      "message_template": "invalid budget: see message",
+      "message_template": "budget value is outside the accepted range",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "fix the named budget field: gpu_duty in [0.05, 1.0], batch_target_ms in [1, 1000], threads >= 1, memory fraction in [0.05, 1.0]",
+      "exit_code": 2
+    },
+    {
+      "code": "invalid_fluid_params",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "fluid parameters are invalid",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "set positive finite reynolds, u_inflow and mach, and gamma greater than 1",
+      "exit_code": 2
+    },
+    {
+      "code": "invalid_geometry",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "geometry parameters are invalid",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "set finite coordinates, positive sizes and at least 3 polygon points",
       "exit_code": 2
     },
     {
       "code": "invalid_grid",
       "kind": "error",
       "severity": "error",
-      "message_template": "invalid grid: see message",
+      "message_template": "grid has a zero or invalid dimension",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
-      "exit_code": null
+      "suggested_action": "set positive nx, ny (and nz for 3D) and positive domain lengths lx, ly, lz",
+      "exit_code": 2
     },
     {
       "code": "invalid_input",
       "kind": "error",
       "severity": "error",
-      "message_template": "invalid input: see message",
+      "message_template": "input is invalid",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "fix the named input field, then rerun vortex validate",
+      "exit_code": 2
+    },
+    {
+      "code": "invalid_mesh",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "mesh file failed to parse as STL or has no triangles",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "export a valid binary or ASCII STL with at least one triangle",
       "exit_code": 2
     },
     {
       "code": "invalid_run_id",
       "kind": "error",
       "severity": "error",
-      "message_template": "invalid run id: see message",
+      "message_template": "run id contains unsupported characters or is too long",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "use ASCII letters, digits, '-' and '_' up to 96 characters",
       "exit_code": 2
     },
     {
       "code": "invalid_thermal_config",
       "kind": "error",
       "severity": "error",
-      "message_template": "invalid thermal config: see message",
+      "message_template": "thermal configuration is invalid",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "make cells cubic and set positive prandtl, delta_t_ref and u_phys, with wall_bc fixed or adiabatic",
       "exit_code": null
+    },
+    {
+      "code": "invalid_thermal_params",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "thermal parameters are invalid",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "set finite positive prandtl, delta_t_ref and u_phys, finite gravity and beta, and wall_bc fixed or adiabatic",
+      "exit_code": 2
     },
     {
       "code": "mass_balance",
       "kind": "check",
       "severity": "info",
-      "message_template": "verification check mass_balance",
+      "message_template": "verification check: relative total mass drift within tolerance",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "review the verification checks in result.json",
+      "suggested_action": "read verification.checks mass_balance value and threshold in result.json",
       "exit_code": null
     },
     {
       "code": "mass_balance_failed",
       "kind": "diagnostic",
       "severity": "error",
-      "message_template": "mass balance failed",
+      "message_template": "total fluid mass drift exceeded tolerance",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "follow suggested_actions in the result document and re-run vortex plan before a new approved run",
+      "suggested_action": "reduce step size or outflow, or loosen checks.mass_drift_tol with a recorded override",
       "exit_code": null
+    },
+    {
+      "code": "mesh_path_relative_to_input",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "mesh path exists relative to the input file but the solver reads from the working directory",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "use an absolute path or run from the directory containing the mesh path",
+      "exit_code": 2
     },
     {
       "code": "missing_dir",
       "kind": "error",
       "severity": "error",
-      "message_template": "missing dir: see message",
+      "message_template": "the runs directory does not exist",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "create the directory or pass --dir pointing at an existing runs root",
       "exit_code": 2
     },
     {
       "code": "missing_id",
       "kind": "error",
       "severity": "error",
-      "message_template": "missing id: see message",
+      "message_template": "case id is empty",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
-      "exit_code": null
+      "suggested_action": "set a non-empty case.id",
+      "exit_code": 2
     },
     {
       "code": "missing_job",
       "kind": "error",
       "severity": "error",
-      "message_template": "missing job: see message",
+      "message_template": "a batch job path was not found",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "fix the missing path relative to the batch file directory",
       "exit_code": 2
     },
     {
       "code": "missing_mesh",
       "kind": "error",
       "severity": "error",
-      "message_template": "missing mesh: see message",
+      "message_template": "mesh file was not found from the working directory",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
-      "exit_code": null
+      "suggested_action": "use an absolute path or run from the directory containing the mesh",
+      "exit_code": 2
     },
     {
       "code": "no_boundaries",
       "kind": "warning",
       "severity": "warning",
-      "message_template": "warning no boundaries",
+      "message_template": "case declares no boundary conditions; solver defaults apply",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "review the warning and adjust the case or backend as indicated",
+      "suggested_action": "declare explicit boundary conditions or accept the solver defaults",
       "exit_code": null
+    },
+    {
+      "code": "option_unsupported_for_solver",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "option is not implemented by the compressible FVM solver",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "remove the option or use the LBM solver",
+      "exit_code": 2
     },
     {
       "code": "oscillatory_forces",
       "kind": "diagnostic",
       "severity": "warning",
-      "message_template": "oscillatory forces",
+      "message_template": "force history is oscillatory; steady convergence is not claimed",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "follow suggested_actions in the result document and re-run vortex plan before a new approved run",
+      "suggested_action": "average coefficients over a longer window by increasing steps",
       "exit_code": null
     },
     {
       "code": "output_busy",
       "kind": "error",
       "severity": "error",
-      "message_template": "output busy: see message",
+      "message_template": "output directory is owned by a live job",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "choose a new --out or wait for the holder PID to finish",
       "exit_code": 4
     },
     {
       "code": "output_exists",
       "kind": "error",
       "severity": "error",
-      "message_template": "output exists: see message",
+      "message_template": "output directory already contains a previous run",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "pass --force with a plan approved for force=true, or choose a new --out",
       "exit_code": 2
     },
     {
       "code": "outside_envelope_override",
       "kind": "warning",
       "severity": "warning",
-      "message_template": "warning outside envelope override",
+      "message_template": "run executed outside the declared validated envelope with a recorded override",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "review the warning and adjust the case or backend as indicated",
+      "suggested_action": "treat the result as outside the validated envelope and report the override",
       "exit_code": null
     },
     {
       "code": "outside_validated_envelope",
       "kind": "error",
       "severity": "error",
-      "message_template": "outside validated envelope: see message",
+      "message_template": "case lies outside the declared validated envelope",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "change the case to fit the envelope limits, or pass --allow-outside-envelope and approve the new plan_hash",
       "exit_code": 4
     },
     {
       "code": "over_budget",
       "kind": "error",
       "severity": "error",
-      "message_template": "over budget: see message",
+      "message_template": "estimated peak memory exceeds the memory cap",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "reduce the grid to suggested_grid or raise --max-mem, then rerun plan",
       "exit_code": 4
     },
     {
       "code": "parse_error",
       "kind": "error",
       "severity": "error",
-      "message_template": "parse error: see message",
+      "message_template": "input JSON failed to parse",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "fix the named field to match schema/job-v1.schema.json or schema/case-v1.schema.json",
+      "exit_code": 2
+    },
+    {
+      "code": "quarter_symmetry_requires_3d",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "case.quarter_symmetry is implemented only by the 3D LBM solver",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "set quarter_symmetry to false or use a 3D case",
       "exit_code": 2
     },
     {
       "code": "residual_above_tolerance",
       "kind": "diagnostic",
       "severity": "error",
-      "message_template": "residual above tolerance",
+      "message_template": "final residual is above the convergence tolerance",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "follow suggested_actions in the result document and re-run vortex plan before a new approved run",
+      "suggested_action": "increase steps and approve a new run with vortex plan --steps <more>",
       "exit_code": null
     },
     {
       "code": "residual_convergence",
       "kind": "check",
       "severity": "info",
-      "message_template": "verification check residual_convergence",
+      "message_template": "verification check: final residual <= tolerance",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "review the verification checks in result.json",
+      "suggested_action": "read verification.checks residual_convergence value and threshold in result.json",
       "exit_code": null
     },
     {
       "code": "result_not_found",
       "kind": "error",
       "severity": "error",
-      "message_template": "result not found: see message",
+      "message_template": "no run was found for the given target",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "pass a run id, a run directory, or a path to result.json",
       "exit_code": 2
     },
     {
       "code": "run_cancelled",
       "kind": "diagnostic",
       "severity": "warning",
-      "message_template": "run cancelled",
+      "message_template": "run was cancelled by signal or timeout; partial artifacts were kept",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "follow suggested_actions in the result document and re-run vortex plan before a new approved run",
+      "suggested_action": "rerun with a longer --timeout-secs or inspect the partial snapshot",
       "exit_code": null
     },
     {
       "code": "solver_diverged",
       "kind": "diagnostic",
       "severity": "error",
-      "message_template": "solver diverged",
+      "message_template": "solver divergence detected; partial snapshot kept",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "follow suggested_actions in the result document and re-run vortex plan before a new approved run",
+      "suggested_action": "lower --steps or reduce the grid/velocity settings, then plan a new run",
       "exit_code": null
     },
     {
       "code": "step_limit",
       "kind": "check",
       "severity": "info",
-      "message_template": "verification check step_limit",
+      "message_template": "verification check: requested steps executed",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "review the verification checks in result.json",
+      "suggested_action": "read verification.checks step_limit; a step-capped run is never converged",
       "exit_code": null
     },
     {
       "code": "step_limit_reached",
       "kind": "diagnostic",
       "severity": "error",
-      "message_template": "step limit reached",
+      "message_template": "step budget was reached before convergence",
       "evidence_fields": [
         "value",
         "threshold"
       ],
-      "suggested_action": "follow suggested_actions in the result document and re-run vortex plan before a new approved run",
+      "suggested_action": "increase --steps and approve a new plan",
       "exit_code": null
     },
     {
       "code": "steps_out_of_range",
       "kind": "error",
       "severity": "error",
-      "message_template": "steps out of range: see message",
+      "message_template": "steps is outside the allowed range [1, 1000000]",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "set --steps between 1 and 1000000",
+      "exit_code": 2
+    },
+    {
+      "code": "thermal_3d_requires_gpu",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "3D thermal requires the GPU LBM backend",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "use backend gpu or auto with a GPU adapter, or remove case.thermal",
       "exit_code": 2
     },
     {
       "code": "thermal_requires_2d",
       "kind": "error",
       "severity": "error",
-      "message_template": "thermal requires 2d: see message",
+      "message_template": "analysis thermal supports 2D cases only",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
-      "exit_code": null
+      "suggested_action": "use a 2D case, or for 3D use analysis lbm with case.thermal on the GPU backend",
+      "exit_code": 2
+    },
+    {
+      "code": "thermal_requires_cubic_cells",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "thermal physics requires cubic cells",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "adjust grid spacing or domain lengths so dx, dy and dz match",
+      "exit_code": 2
     },
     {
       "code": "thermal_requires_lbm",
       "kind": "error",
       "severity": "error",
-      "message_template": "thermal requires lbm: see message",
+      "message_template": "analysis thermal is not supported with CompressibleFvm",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
-      "exit_code": null
+      "suggested_action": "use analysis lbm with backend GpuLbm, or remove the thermal block",
+      "exit_code": 2
+    },
+    {
+      "code": "thermal_requires_thermal_analysis",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "a 2D case with case.thermal requires analysis thermal",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "set analysis to thermal",
+      "exit_code": 2
+    },
+    {
+      "code": "thermal_unsupported_backend",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "thermal is not implemented by the selected backend",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "remove case.thermal or use the LBM solver",
+      "exit_code": 2
+    },
+    {
+      "code": "trt_requires_3d",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "case.trt is implemented only by the 3D LBM solver",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "set trt to false or use a 3D case",
+      "exit_code": 2
+    },
+    {
+      "code": "trt_requires_gpu",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "case.trt requires the GPU 3D LBM solver",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "use backend gpu or auto with a GPU adapter, or set trt to false",
+      "exit_code": 2
     },
     {
       "code": "unreadable_input",
       "kind": "error",
       "severity": "error",
-      "message_template": "unreadable input: see message",
+      "message_template": "input file could not be read",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "check the path, permissions, and that the file exists",
+      "exit_code": 2
+    },
+    {
+      "code": "unreadable_mesh",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "mesh file could not be read",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "check the path and file permissions",
       "exit_code": 2
     },
     {
       "code": "unsupported_analysis",
       "kind": "error",
       "severity": "error",
-      "message_template": "unsupported analysis: see message",
+      "message_template": "unsupported analysis name",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "use lbm, thermal or fsi_export, or select compressible through case.backend CompressibleFvm",
+      "exit_code": 2
+    },
+    {
+      "code": "unsupported_geometry_format",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "mesh file format is not supported; only STL is implemented",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "export the mesh as binary or ASCII STL",
+      "exit_code": 2
+    },
+    {
+      "code": "unsupported_geometry_kind",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "geometry kind is not supported by the selected solver dimension",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "use Circle, Rectangle, Polygon or NacaAirfoil in 2D, and Sphere, Box3D or STL MeshFile in 3D",
       "exit_code": 2
     },
     {
       "code": "unsupported_schema",
       "kind": "error",
       "severity": "error",
-      "message_template": "unsupported schema: see message",
+      "message_template": "unsupported schema_version in input",
       "evidence_fields": [],
-      "suggested_action": "read the hint field, fix the input or flags, and retry",
+      "suggested_action": "set schema_version to \"1\" to match schema/job-v1.schema.json",
       "exit_code": 2
     }
   ]

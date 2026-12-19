@@ -162,14 +162,7 @@ impl LbmConfig {
     }
 }
 
-fn rasterize_polygon(
-    mask: &mut [u8],
-    nx: u32,
-    ny: u32,
-    dx: f64,
-    dy: f64,
-    points: &[Point2],
-) {
+fn rasterize_polygon(mask: &mut [u8], nx: u32, ny: u32, dx: f64, dy: f64, points: &[Point2]) {
     for y in 0..ny {
         let py = ((y as f64) + 0.5) * dy;
         for x in 0..nx {

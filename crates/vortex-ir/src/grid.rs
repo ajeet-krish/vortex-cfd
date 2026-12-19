@@ -52,17 +52,17 @@ pub fn validate_grid(
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
-    if nx < GRID_MIN || nx > GRID_MAX {
+    if !(GRID_MIN..=GRID_MAX).contains(&nx) {
         errors.push(format!(
             "Grid width {nx} out of range [{GRID_MIN}, {GRID_MAX}]"
         ));
     }
-    if ny < GRID_MIN || ny > GRID_MAX {
+    if !(GRID_MIN..=GRID_MAX).contains(&ny) {
         errors.push(format!(
             "Grid height {ny} out of range [{GRID_MIN}, {GRID_MAX}]"
         ));
     }
-    if max_steps < 1 || max_steps > 1_000_000 {
+    if !(1..=1_000_000).contains(&max_steps) {
         errors.push(format!(
             "Step count {max_steps} out of range [1, 1,000,000]"
         ));

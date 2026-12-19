@@ -76,7 +76,8 @@ impl CompressibleConfig3D {
                     }
                 }
                 GeometryKind::Box3D { min, max } => {
-                    ref_area_phys = (((max.y - min.y).abs()) * ((max.z - min.z).abs())).max(1e-6) as f32;
+                    ref_area_phys =
+                        (((max.y - min.y).abs()) * ((max.z - min.z).abs())).max(1e-6) as f32;
                     for z in 0..nz {
                         let pz = ((z as f64) + 0.5) * dz;
                         for y in 0..ny {
@@ -113,7 +114,8 @@ impl CompressibleConfig3D {
                                 lz,
                                 &mut solid_mask,
                             );
-                            let (_cl, frontal_cells) = compute_mask_metrics(&solid_mask, nx, ny, nz);
+                            let (_cl, frontal_cells) =
+                                compute_mask_metrics(&solid_mask, nx, ny, nz);
                             ref_area_phys = (frontal_cells as f64 * dy * dz).max(1e-6) as f32;
                         }
                     }
@@ -432,20 +434,14 @@ impl CompressibleSolver3D {
                         };
 
                         // Y-faces
-                        let fy_l = if y == 0 {
-                            let ghost = Prim { v: -pc.v, ..pc };
-                            hllc_flux_y(ghost, pc, gamma)
-                        } else if solid[idx - nx] != 0 {
+                        let fy_l = if y == 0 || solid[idx - nx] != 0 {
                             let ghost = Prim { v: -pc.v, ..pc };
                             hllc_flux_y(ghost, pc, gamma)
                         } else {
                             hllc_flux_y(prims[idx - nx], pc, gamma)
                         };
 
-                        let fy_r = if y + 1 == ny {
-                            let ghost = Prim { v: -pc.v, ..pc };
-                            hllc_flux_y(pc, ghost, gamma)
-                        } else if solid[idx + nx] != 0 {
+                        let fy_r = if y + 1 == ny || solid[idx + nx] != 0 {
                             let ghost = Prim { v: -pc.v, ..pc };
                             hllc_flux_y(pc, ghost, gamma)
                         } else {
@@ -454,20 +450,14 @@ impl CompressibleSolver3D {
 
                         // Z-faces
                         let stride_z = nx * ny;
-                        let fz_l = if z == 0 {
-                            let ghost = Prim { w: -pc.w, ..pc };
-                            hllc_flux_z(ghost, pc, gamma)
-                        } else if solid[idx - stride_z] != 0 {
+                        let fz_l = if z == 0 || solid[idx - stride_z] != 0 {
                             let ghost = Prim { w: -pc.w, ..pc };
                             hllc_flux_z(ghost, pc, gamma)
                         } else {
                             hllc_flux_z(prims[idx - stride_z], pc, gamma)
                         };
 
-                        let fz_r = if z + 1 == nz {
-                            let ghost = Prim { w: -pc.w, ..pc };
-                            hllc_flux_z(pc, ghost, gamma)
-                        } else if solid[idx + stride_z] != 0 {
+                        let fz_r = if z + 1 == nz || solid[idx + stride_z] != 0 {
                             let ghost = Prim { w: -pc.w, ..pc };
                             hllc_flux_z(pc, ghost, gamma)
                         } else {

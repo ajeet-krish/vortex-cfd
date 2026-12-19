@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 use rayon::prelude::*;
 use vortex_ir::Point3;
 
@@ -163,7 +164,10 @@ pub fn compute_mask_metrics(solid_mask: &[u8], nx: u32, ny: u32, nz: u32) -> (f3
     }
 
     if frontal_area == 0 {
-        return ((ny as f32) * 0.25, ((ny as f32) * (nz as f32) * 0.1).max(1.0));
+        return (
+            (ny as f32) * 0.25,
+            ((ny as f32) * (nz as f32) * 0.1).max(1.0),
+        );
     }
 
     let x_span = (max_x.saturating_sub(min_x) + 1) as f32;
@@ -457,7 +461,8 @@ mod tests {
 
     #[test]
     fn voxelizes_watertight_cube_accurately() {
-        let tris = unit_cube_triangles(Point3::new(0.25, 0.25, 0.25), Point3::new(0.75, 0.75, 0.75));
+        let tris =
+            unit_cube_triangles(Point3::new(0.25, 0.25, 0.25), Point3::new(0.75, 0.75, 0.75));
         let (nx, ny, nz) = (32, 32, 32);
         let mut mask = vec![0u8; (nx * ny * nz) as usize];
         let marked = voxelize_stl_triangles(&tris, nx, ny, nz, 1.0, 1.0, 1.0, &mut mask);

@@ -106,9 +106,10 @@ pub struct SurfaceField3D {
 impl FieldSnapshot {
     pub fn scalar_slice(&self, field: FieldKind) -> &[f32] {
         match field {
-            FieldKind::VelocityMag | FieldKind::Mach | FieldKind::Temperature | FieldKind::Scalar => {
-                &self.speed
-            }
+            FieldKind::VelocityMag
+            | FieldKind::Mach
+            | FieldKind::Temperature
+            | FieldKind::Scalar => &self.speed,
             FieldKind::Pressure => &self.pressure,
             FieldKind::Vorticity => &self.vorticity,
         }

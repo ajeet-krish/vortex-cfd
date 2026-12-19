@@ -47,14 +47,6 @@ pub struct GpuLbmSolver {
     progress: Option<ProgressCallback>,
 }
 
-fn gpu_parity_verified() -> bool {
-    // The WGSL kernel applies boundary conditions after collision in the same
-    // order as cpu_solver.rs (cavity walls/lid; channel inlet, pressure outlet
-    // and top/bottom rows), and tests::gpu_cpu_parity_for_laminar_cavity plus
-    // gpu_cpu_parity_for_channel_flow guard the parity.
-    true
-}
-
 impl GpuLbmSolver {
     pub fn try_new(config: LbmConfig) -> Option<Self> {
         let budget = RunBudget::from_env().unwrap_or_else(|e| {
@@ -69,10 +61,9 @@ impl GpuLbmSolver {
         // outlet does not yet match the CPU non-equilibrium extrapolation plus
         // mass correction. Decline those cases so LbmEngine falls back to the
         // validated CPU solver instead of silently producing different physics.
-        if !gpu_parity_verified()
-            || config.use_les
-            || config.mode == crate::config::CaseMode::ChannelFlow
-        {
+        // Lid-cavity parity is covered by tests::gpu_cpu_parity_for_laminar_cavity;
+        // channel flow is declined here and therefore runs on CPU only.
+        if config.use_les || config.mode == crate::config::CaseMode::ChannelFlow {
             return None;
         }
         let instance = wgpu::Instance::default();

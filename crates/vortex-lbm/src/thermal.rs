@@ -1,3 +1,8 @@
+#![allow(
+    clippy::needless_range_loop,
+    clippy::field_reassign_with_default,
+    clippy::type_complexity
+)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -72,7 +77,7 @@ impl ThermalConfig2D {
         let u_lat = lbm.u_inflow;
         let u_phys = t.u_phys.max(1e-9);
         let dt = u_lat as f64 * dx / u_phys;
-        let re = (case.fluid.reynolds as f64).max(1.0);
+        let re = case.fluid.reynolds.max(1.0);
         let char_len = lbm.char_length as f64;
         let nu_lat = u_lat as f64 * char_len / re;
         let alpha_lat = nu_lat / t.prandtl.max(1e-6);
@@ -249,7 +254,7 @@ impl CpuThermalSolver2D {
         self.snapshot()
     }
 
-    pub fn snapshot(&self) -> ThermalSnapshot2D {
+    pub fn snapshot(&mut self) -> ThermalSnapshot2D {
         let n = self.config.ncells();
         let mut diff_sq = 0.0f64;
         let mut norm_sq = 0.0f64;
@@ -265,6 +270,9 @@ impl CpuThermalSolver2D {
             let d = (spd - self.prev_speed[idx]) as f64;
             diff_sq += d * d;
             norm_sq += (spd as f64) * (spd as f64);
+            // Store the current speed so the next snapshot measures the change
+            // across the interval, matching the GPU path.
+            self.prev_speed[idx] = spd;
         }
         let residual = if norm_sq > 1e-16 {
             (diff_sq / norm_sq).sqrt() as f32
@@ -483,7 +491,7 @@ impl ThermalConfig3D {
         case: &CaseDocument,
         tau_momentum: f32,
         u_inflow: f32,
-        char_length_cells: f32,
+        _char_length_cells: f32,
     ) -> Result<Self, String> {
         let t = case.thermal.as_ref().ok_or("case has no thermal block")?;
         let nx = case.grid.nx.max(16);
@@ -1023,15 +1031,10 @@ mod tests {
     ) -> ThermalConfig2D {
         let n = (nx * ny) as usize;
         let mut solid = vec![0u8; n];
-        if forced {
-            for x in 0..nx as usize {
-                solid[0 * nx as usize + x] = 1; // hot bottom wall
-            }
-        } else {
-            // hot bottom wall
-            for x in 0..nx as usize {
-                solid[x] = 1;
-            }
+        let _ = forced;
+        // Hot bottom wall.
+        for x in 0..nx as usize {
+            solid[x] = 1;
         }
         ThermalConfig2D {
             nx,
@@ -1099,6 +1102,30 @@ mod tests {
         assert!(
             downstream > upstream * 1.2 + 1e-4,
             "upstream={upstream} downstream={downstream}"
+        );
+    }
+
+    #[test]
+    fn cpu_thermal_residual_tracks_change_between_snapshots() {
+        let cfg = test_config(48, 32, false, true, false);
+        let mut solver = CpuThermalSolver2D::new(cfg);
+        let first = solver.step(100);
+        let second = solver.step(100);
+        let third = solver.step(100);
+        assert!(first.residual.is_finite() && second.residual.is_finite());
+        assert!(third.residual.is_finite());
+        // The residual must no longer be pinned at 1.0 as the flow evolves; it
+        // reflects the change between consecutive snapshot calls.
+        assert!(
+            second.residual < 1.0,
+            "residual stuck at {} after second snapshot",
+            second.residual
+        );
+        assert!(
+            third.residual <= second.residual.max(1e-6),
+            "residual did not decay: {} then {}",
+            second.residual,
+            third.residual
         );
     }
 }

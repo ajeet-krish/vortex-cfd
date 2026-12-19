@@ -16,12 +16,7 @@ pub struct ImportedGeometry {
 
 impl ImportedGeometry {
     /// Normalizes the imported geometry so it fits inside a centered box of the domain.
-    pub fn to_geometry_entity(
-        &self,
-        id: String,
-        domain_lx: f64,
-        domain_ly: f64,
-    ) -> GeometryEntity {
+    pub fn to_geometry_entity(&self, id: String, domain_lx: f64, domain_ly: f64) -> GeometryEntity {
         let mut pts = if !self.contour_2d.is_empty() {
             self.contour_2d.clone()
         } else {
@@ -166,7 +161,11 @@ pub fn parse_stl_bytes(name: &str, bytes: &[u8]) -> Result<ImportedGeometry, Str
         }
         let tri_count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
         let expected = 84_usize
-            .checked_add(tri_count.checked_mul(50).ok_or("STL triangle count overflows")?)
+            .checked_add(
+                tri_count
+                    .checked_mul(50)
+                    .ok_or("STL triangle count overflows")?,
+            )
             .ok_or("STL triangle count overflows")?;
         if bytes.len() < expected {
             return Err(format!(
@@ -178,9 +177,13 @@ pub fn parse_stl_bytes(name: &str, bytes: &[u8]) -> Result<ImportedGeometry, Str
         for i in 0..tri_count {
             let off = 84 + i * 50 + 12; // skip normal (12 bytes)
             let read_pt = |o: usize| -> Point3 {
-                let x = f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]) as f64;
-                let y = f32::from_le_bytes([bytes[o + 4], bytes[o + 5], bytes[o + 6], bytes[o + 7]]) as f64;
-                let z = f32::from_le_bytes([bytes[o + 8], bytes[o + 9], bytes[o + 10], bytes[o + 11]]) as f64;
+                let x =
+                    f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]) as f64;
+                let y = f32::from_le_bytes([bytes[o + 4], bytes[o + 5], bytes[o + 6], bytes[o + 7]])
+                    as f64;
+                let z =
+                    f32::from_le_bytes([bytes[o + 8], bytes[o + 9], bytes[o + 10], bytes[o + 11]])
+                        as f64;
                 Point3::new(x, y, z)
             };
             let p0 = read_pt(off);
@@ -260,7 +263,10 @@ pub fn parse_svg_str(name: &str, svg: &str) -> Result<ImportedGeometry, String> 
         return Err("No supported <polygon>, <rect>, or <circle> found in SVG".to_string());
     }
 
-    let pts3: Vec<Point3> = contour_2d.iter().map(|p| Point3::new(p.x, p.y, 0.0)).collect();
+    let pts3: Vec<Point3> = contour_2d
+        .iter()
+        .map(|p| Point3::new(p.x, p.y, 0.0))
+        .collect();
     let (bounds_min, bounds_max) = compute_bounds_3d(&pts3);
 
     Ok(ImportedGeometry {
@@ -340,7 +346,10 @@ pub fn parse_dxf_str(name: &str, dxf: &str) -> Result<ImportedGeometry, String> 
         return Err("No supported CIRCLE/LWPOLYLINE/LINE entities found in DXF".to_string());
     }
 
-    let pts3: Vec<Point3> = contour_2d.iter().map(|p| Point3::new(p.x, p.y, 0.0)).collect();
+    let pts3: Vec<Point3> = contour_2d
+        .iter()
+        .map(|p| Point3::new(p.x, p.y, 0.0))
+        .collect();
     let (bounds_min, bounds_max) = compute_bounds_3d(&pts3);
 
     Ok(ImportedGeometry {
@@ -444,19 +453,21 @@ mod tests {
     fn rejects_enormous_binary_stl_triangle_count() {
         let mut bin = vec![0u8; 84];
         bin[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
-        let err = parse_stl_bytes("huge_count", &bin).expect_err("enormous tri count must be rejected");
+        let err =
+            parse_stl_bytes("huge_count", &bin).expect_err("enormous tri count must be rejected");
         assert!(!err.is_empty());
     }
 
     #[test]
     fn rejects_input_over_size_limit() {
         let oversized = vec![0u8; MAX_INPUT_BYTES + 1];
-        let err = parse_stl_bytes("oversized", &oversized).expect_err("oversized STL must be rejected");
+        let err =
+            parse_stl_bytes("oversized", &oversized).expect_err("oversized STL must be rejected");
         assert!(err.contains(&MAX_INPUT_BYTES.to_string()));
 
         let oversized_svg = " ".repeat(MAX_INPUT_BYTES + 1);
-        let err = parse_svg_str("oversized", &oversized_svg)
-            .expect_err("oversized SVG must be rejected");
+        let err =
+            parse_svg_str("oversized", &oversized_svg).expect_err("oversized SVG must be rejected");
         assert!(err.contains(&MAX_INPUT_BYTES.to_string()));
     }
 }

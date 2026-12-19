@@ -58,10 +58,12 @@ set. Source: `crates/vortex-ir/src/grid.rs`.
 
 The admission check runs before any solver buffer, adapter request, or lock
 acquisition. Over budget: exit 4 with the largest uniform grid that fits and
-the largest `nx` for the same `ny`/`nz`. Example: the refined
-`3d_gt_wing_v4_high_load_gurney_yaw5_refined` case (635x560x140, 49.8M cells)
-estimates 15.0 GB against a 2.5 GB cap (60 percent of about 4.1 GB available),
-and the refusal suggests 342x301x75 or `nx <= 99` for the same cross-section.
+the largest `nx` for the same `ny`/`nz`. A reproducible public example is
+`vortex plan cases/3d_sphere_re100.json --json --backend cpu --max-mem 12M`:
+the 64x32x32 case estimates about 20 MB against a 12 MB cap and the refusal
+suggests `43x21x21`, or `nx <= 19` for the same cross-section. A historical
+private wing case (635x560x140, 49.8M cells, 15.0 GB estimate) produced the
+same refusal pattern in the studies repository and is not part of this repo.
 
 ## Before and after (M5 MacBook Pro, release build)
 
@@ -75,7 +77,8 @@ pool (all cores).
 | 3D cavity Re=100, 32x32x32 | 2000 | GPU Metal | 493 ms | 4057 | 110 MB |
 | 2D cavity Re=100, 64x64 | 1000 | CPU rayon (all cores) | 91 ms | 10990 | 8.2 MB |
 
-After: default duty 0.60, 30 ms batches, 9 CPU threads, admissions on.
+After: default duty 0.60, 30 ms batches, CPU threads capped (2 on a 10-core
+M5), admissions on.
 
 | Case | Steps | Settings | Time | Steps/s | Peak RSS | vs baseline |
 | :--- | ---: | :--- | ---: | ---: | ---: | :--- |
@@ -84,7 +87,7 @@ After: default duty 0.60, 30 ms batches, 9 CPU threads, admissions on.
 | 3D Ahmed 25 deg | 300 | default | 507 ms | 592 | 100 MB | 1.70x |
 | 3D cavity Re=100 | 2000 | default | 818 ms | 2445 | 80 MB | 1.66x |
 | 3D cavity Re=100 | 2000 | `--unthrottled` | 556 ms | 3597 | 80 MB | 1.13x |
-| 2D cavity Re=100 | 1000 | CPU default (9 threads) | 111 to 192 ms | 5200 to 9000 | 9.1 MB | noisy; one core reserved |
+| 2D cavity Re=100 | 1000 | CPU earlier 9-thread baseline (historical; default now 2 threads) | 111 to 192 ms | 5200 to 9000 | 9.1 MB | noisy; pre-cap measurement retained for comparison |
 
 Determinism: `snapshot_3d.bin` md5 is identical between default duty and
 `--unthrottled` for the sphere (`4ae1cbed9d58c54dae2ea915e53796dc`, 500 steps)
@@ -143,7 +146,7 @@ exited 5 with `timed_out: true`.
 cargo test --workspace
 ./target/release/vortex info --json
 ./target/release/vortex plan cases/3d_sphere_re100.json --json
-./target/release/vortex plan cases/3d_gt_wing_v4_high_load_gurney_yaw5_refined.json --json   # exit 4
+./target/release/vortex plan cases/3d_sphere_re100.json --json --backend cpu --max-mem 12M   # exit 4
 ./target/release/vortex run examples/job_3d_sphere_re100.json --json
 ./target/release/vortex run cases/3d_sphere_re100.json --unthrottled --out runs/unthrottled --json
 scripts/soak.sh

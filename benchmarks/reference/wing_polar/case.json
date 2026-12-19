@@ -1,0 +1,58 @@
+{
+  "id": "rt_wing_polar",
+  "name": "Reference task: NACA 0012 wing section polar point",
+  "dimension": "D2",
+  "backend": "GpuLbm",
+  "grid": {
+    "nx": 192,
+    "ny": 96,
+    "nz": 1,
+    "lx": 2.0,
+    "ly": 1.0,
+    "lz": 0.0
+  },
+  "fluid": {
+    "reynolds": 200.0,
+    "mach": 0.08,
+    "gamma": 1.4,
+    "t_ref": 300.0,
+    "u_inflow": 0.08
+  },
+  "geometry": [
+    {
+      "id": "geo-wing",
+      "name": "NACA 0012 section",
+      "visible": true,
+      "kind": {
+        "NacaAirfoil": {
+          "digits": "0012",
+          "chord": 0.5,
+          "aoa_deg": 4.0,
+          "center": {"x": 0.5, "y": 0.5}
+        }
+      }
+    }
+  ],
+  "boundaries": [
+    {
+      "id": "bc-inlet",
+      "name": "West Inlet",
+      "target_patch": "west",
+      "kind": {"VelocityInlet": {"velocity": [0.08, 0.0, 0.0]}}
+    },
+    {
+      "id": "bc-outlet",
+      "name": "East Outlet",
+      "target_patch": "east",
+      "kind": {"PressureOutlet": {"p_gauge": 0.0}}
+    },
+    {
+      "id": "bc-sides",
+      "name": "Far-field slip sides",
+      "target_patch": "north_south",
+      "kind": "SlipWall"
+    }
+  ],
+  "wall_treatment": "FreeSlip",
+  "inlet_profile": "Uniform"
+}

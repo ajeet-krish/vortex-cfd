@@ -1,3 +1,12 @@
+#![allow(
+    dead_code,
+    unused_labels,
+    unused_assignments,
+    non_snake_case,
+    irrefutable_let_patterns,
+    clippy::needless_range_loop
+)]
+// Legacy hidden solver code retained for studies until Phase 1 FVM consolidation.
 //! Steady incompressible Navier-Stokes finite-volume solver on the voxel fluid
 //! grid (SIMPLE with collocated Rhie-Chow fluxes). Used for the cold-plate
 //! steady hydraulic convergence study.
@@ -316,7 +325,9 @@ fn ssor_apply(m: &MatrixLite, r: &[f64], out: &mut [f64]) {
         let mut s = r[i];
         for &d in &[1usize, 3, 5] {
             let j = m.nb[d * na + i];
-            if j >= 0 { s -= m.coef[d * na + i] * out[j as usize]; }
+            if j >= 0 {
+                s -= m.coef[d * na + i] * out[j as usize];
+            }
         }
         out[i] = s * omega / m.diag[i].max(1e-30);
     }
@@ -325,7 +336,9 @@ fn ssor_apply(m: &MatrixLite, r: &[f64], out: &mut [f64]) {
         let mut s = yi;
         for &d in &[0usize, 2, 4] {
             let j = m.nb[d * na + i];
-            if j >= 0 { s -= m.coef[d * na + i] * out[j as usize]; }
+            if j >= 0 {
+                s -= m.coef[d * na + i] * out[j as usize];
+            }
         }
         out[i] = s * omega / m.diag[i].max(1e-30);
     }
@@ -345,16 +358,25 @@ fn pcg_ssor(m: &MatrixLite, x: &mut [f64], tol: f64, max_iter: usize) -> (usize,
     for it in 1..=max_iter {
         matvec(m, &p, &mut ap);
         let pap = dot(&p, &ap);
-        if pap <= 1e-300 { break; }
+        if pap <= 1e-300 {
+            break;
+        }
         let alpha = rz / pap;
-        for i in 0..na { x[i] += alpha * p[i]; r[i] -= alpha * ap[i]; }
+        for i in 0..na {
+            x[i] += alpha * p[i];
+            r[i] -= alpha * ap[i];
+        }
         let rn = norm2(&r) / bnorm;
-        
-        if rn < tol { return (it, rn); }
+
+        if rn < tol {
+            return (it, rn);
+        }
         ssor_apply(m, &r, &mut z);
         let rz_new = dot(&r, &z);
         let beta = rz_new / rz.max(1e-300);
-        for i in 0..na { p[i] = z[i] + beta * p[i]; }
+        for i in 0..na {
+            p[i] = z[i] + beta * p[i];
+        }
         rz = rz_new;
     }
     (max_iter, norm2(&r) / bnorm)
@@ -503,7 +525,7 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
     }
     let fin_cell = mdot / n_inlet as f64;
     let u_in_avg = mdot / (rho * n_inlet as f64 * ax);
-    let v_in = n_inlet as f64 * ax;
+    let _v_in = n_inlet as f64 * ax;
     let _ = offs;
 
     // Columns for line preconditioner
@@ -562,9 +584,14 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
             w[aid] = arrays[2][i] as f64;
             p[aid] = arrays[5][i] as f64 * rho;
         }
-        eprintln!("[steady] initialized from {} (u range {:.3}..{:.3}, p range {:.1}..{:.1} Pa)",
-            init_path, u.iter().cloned().fold(f64::INFINITY, f64::min), u.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
-            p.iter().cloned().fold(f64::INFINITY, f64::min), p.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
+        eprintln!(
+            "[steady] initialized from {} (u range {:.3}..{:.3}, p range {:.1}..{:.1} Pa)",
+            init_path,
+            u.iter().cloned().fold(f64::INFINITY, f64::min),
+            u.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+            p.iter().cloned().fold(f64::INFINITY, f64::min),
+            p.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
+        );
         let _ = names;
     }
     let mut fx = vec![0.0f64; na];
@@ -572,15 +599,21 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
     let mut fz = vec![0.0f64; na];
     if cfg.init_from.is_some() {
         for aid in 0..na {
-            if let j = nb[aid] { if j >= 0 {
-                fx[aid] = rho * ax * 0.5 * (u[aid] + u[j as usize]);
-            }}
-            if let j = nb[2 * na + aid] { if j >= 0 {
-                fy[aid] = rho * ay * 0.5 * (v[aid] + v[j as usize]);
-            }}
-            if let j = nb[4 * na + aid] { if j >= 0 {
-                fz[aid] = rho * az * 0.5 * (w[aid] + w[j as usize]);
-            }}
+            if let j = nb[aid] {
+                if j >= 0 {
+                    fx[aid] = rho * ax * 0.5 * (u[aid] + u[j as usize]);
+                }
+            }
+            if let j = nb[2 * na + aid] {
+                if j >= 0 {
+                    fy[aid] = rho * ay * 0.5 * (v[aid] + v[j as usize]);
+                }
+            }
+            if let j = nb[4 * na + aid] {
+                if j >= 0 {
+                    fz[aid] = rho * az * 0.5 * (w[aid] + w[j as usize]);
+                }
+            }
         }
     }
     let mut fout = vec![0.0f64; na];
@@ -610,7 +643,11 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
     let mut last_p_iters = 0usize;
 
     let avg_last = cfg.avg_last.unwrap_or(0);
-    let avg_start = if avg_last > 0 && max_outer > avg_last { max_outer - avg_last } else { usize::MAX };
+    let avg_start = if avg_last > 0 && max_outer > avg_last {
+        max_outer - avg_last
+    } else {
+        usize::MAX
+    };
     let mut avg_count = 0usize;
     let mut u_avg = vec![0.0f64; na];
     let mut v_avg = vec![0.0f64; na];
@@ -740,7 +777,9 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
             diag[aid] = ap / alpha_u;
             dV[aid] = if cfg.simplec {
                 let mut sum_coef = 0.0f64;
-                for d in 0..6 { sum_coef += coef[d * na + aid]; }
+                for d in 0..6 {
+                    sum_coef += coef[d * na + aid];
+                }
                 let a_eff = (diag[aid] + sum_coef).max(0.05 * diag[aid]);
                 vol / a_eff
             } else {
@@ -769,8 +808,16 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
             let mut scale = 1e-30f64;
             for i in 0..na {
                 let mut lhs = diag[i] * u[i] - rx[i];
-                for d in 0..6 { let j = nb[d * na + i]; if j >= 0 { lhs += coef[d * na + i] * u[j as usize]; } }
-                if lhs.abs() > mr { mr = lhs.abs(); mr_i = i; }
+                for d in 0..6 {
+                    let j = nb[d * na + i];
+                    if j >= 0 {
+                        lhs += coef[d * na + i] * u[j as usize];
+                    }
+                }
+                if lhs.abs() > mr {
+                    mr = lhs.abs();
+                    mr_i = i;
+                }
                 scale = scale.max((diag[i] * u[i]).abs());
             }
             eprintln!("[steady]   DIAG outer {} max_lin_res={:.3e} rel={:.3e} at ix={} iy={} iz={} u={:.3} scale={:.2e}",
@@ -783,12 +830,18 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
                 let mut lhs = diag[i] * u[i] - rx[i];
                 for d in 0..6 {
                     let j = nb[d * na + i];
-                    if j >= 0 { lhs += coef[d * na + i] * u[j as usize]; }
+                    if j >= 0 {
+                        lhs += coef[d * na + i] * u[j as usize];
+                    }
                 }
                 max_res = max_res.max(lhs.abs());
                 max_rhs = max_rhs.max(rx[i].abs());
             }
-            eprintln!("[steady]   momentum x GS residual max={:.3e} rel={:.3e}", max_res, max_res / max_rhs);
+            eprintln!(
+                "[steady]   momentum x GS residual max={:.3e} rel={:.3e}",
+                max_res,
+                max_res / max_rhs
+            );
         }
 
         // Rhie-Chow face mass fluxes
@@ -923,7 +976,9 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
         p_corr.fill(0.0);
         let (pit, pres) = pcg_ssor(&pm, &mut p_corr, 1e-4, 500);
         last_p_iters = pit;
-        if outer < 6 { eprintln!("[steady]   p_solve iters={} res={:.3e}", pit, pres); }
+        if outer < 6 {
+            eprintln!("[steady]   p_solve iters={} res={:.3e}", pit, pres);
+        }
 
         let max_pc = p_corr.iter().map(|&x| x.abs()).fold(0.0f64, f64::max);
         if outer % 10 == 0 || outer < 2 {
@@ -996,32 +1051,58 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
 
         if outer % 10 == 0 || outer == max_outer - 1 {
             // exact unrelaxed momentum residual with current pressure and code face fluxes
-            let mut mm = 0.0f64; let mut loc = 0usize; let mut maxpg = 0usize;
+            let mut mm = 0.0f64;
+            let mut loc = 0usize;
+            let mut maxpg = 0usize;
             let mut scale = 1e-30f64;
             for aid in 0..na {
-                let mut pe = p[aid]; let mut pw = p[aid];
-                if nb[aid] >= 0 { pe = 0.5 * (p[aid] + p[nb[aid] as usize]); } else if ftype[aid] == 3 { pe = 0.0; }
-                if nb[na + aid] >= 0 { pw = 0.5 * (p[aid] + p[nb[na + aid] as usize]); }
+                let mut pe = p[aid];
+                let mut pw = p[aid];
+                if nb[aid] >= 0 {
+                    pe = 0.5 * (p[aid] + p[nb[aid] as usize]);
+                } else if ftype[aid] == 3 {
+                    pe = 0.0;
+                }
+                if nb[na + aid] >= 0 {
+                    pw = 0.5 * (p[aid] + p[nb[na + aid] as usize]);
+                }
                 let mut lhs = a_p[aid] * u[aid];
-                for d in 0..6 { let j = nb[d * na + aid]; if j >= 0 { lhs += coef[d * na + aid] * u[j as usize]; } }
+                for d in 0..6 {
+                    let j = nb[d * na + aid];
+                    if j >= 0 {
+                        lhs += coef[d * na + aid] * u[j as usize];
+                    }
+                }
                 let mut rhs = -ax * (pe - pw);
                 if nb[na + aid] < 0 && ftype[na + aid] == 2 {
                     let dd = 2.0 * mu * ax / dx;
                     rhs += (dd + fin_cell) * u_in_avg;
                 }
                 let resid = (lhs - rhs).abs();
-                if resid > mm { mm = resid; loc = aid; }
+                if resid > mm {
+                    mm = resid;
+                    loc = aid;
+                }
                 scale = scale.max((a_p[aid] * u[aid]).abs());
-                if resid > mm || (loc == aid && resid > 1e-9) { let _ = &mut maxpg; }
+                if resid > mm || (loc == aid && resid > 1e-9) {
+                    let _ = &mut maxpg;
+                }
             }
             let gi = gidx[loc] as usize;
             // Also flux mismatch max overall
-            let mut fmm = 0.0f64; let mut fmi = 0usize;
+            let mut fmm = 0.0f64;
+            let mut fmi = 0usize;
             for aid in 0..na {
-                if let j = nb[aid] { if j >= 0 { let jj = j as usize;
-                    let d = (fx[aid] / (rho * ax) - 0.5 * (u[aid] + u[jj])).abs();
-                    if d > fmm { fmm = d; fmi = aid; }
-                }}
+                if let j = nb[aid] {
+                    if j >= 0 {
+                        let jj = j as usize;
+                        let d = (fx[aid] / (rho * ax) - 0.5 * (u[aid] + u[jj])).abs();
+                        if d > fmm {
+                            fmm = d;
+                            fmi = aid;
+                        }
+                    }
+                }
             }
             let gif = gidx[fmi] as usize;
             eprintln!("[steady]   DIAG2 outer {} max_unrel_res={:.3e} rel={:.3e} at ix={} iy={} iz={}; flux_mis={:.3e} at ix={} iy={} iz={}",
@@ -1037,9 +1118,21 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
             let d1 = (u[i] - u_old[i]).abs();
             let d2 = (v[i] - v_old[i]).abs();
             let d3 = (w[i] - w_old[i]).abs();
-            if d1 > max_du { max_du = d1; max_i = i; max_comp = 1; }
-            if d2 > max_du { max_du = d2; max_i = i; max_comp = 2; }
-            if d3 > max_du { max_du = d3; max_i = i; max_comp = 3; }
+            if d1 > max_du {
+                max_du = d1;
+                max_i = i;
+                max_comp = 1;
+            }
+            if d2 > max_du {
+                max_du = d2;
+                max_i = i;
+                max_comp = 2;
+            }
+            if d3 > max_du {
+                max_du = d3;
+                max_i = i;
+                max_comp = 3;
+            }
             max_uvw = max_uvw.max(u[i].abs()).max(v[i].abs()).max(w[i].abs());
         }
         let rel_change = max_du / max_uvw.max(1e-12);
@@ -1086,7 +1179,7 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
         last_mass_res = mass_res / mdot.max(1e-30);
         if outer % 25 == 0 || outer < 3 || rel_change < 10.0 * tol {
             let pin: f64 = (0..na)
-                .filter(|&i| ftype[na + i] == 2 || (gidx[i] as usize) % nx == 0)
+                .filter(|&i| ftype[na + i] == 2 || (gidx[i] as usize).is_multiple_of(nx))
                 .map(|i| p[i])
                 .sum::<f64>()
                 / n_inlet as f64;
@@ -1106,7 +1199,11 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
                 p_avg[i] += p[i];
             }
             let mut sout = 0.0f64;
-            for i in 0..na { if ftype[i] == 3 { sout += fout[i]; } }
+            for i in 0..na {
+                if ftype[i] == 3 {
+                    sout += fout[i];
+                }
+            }
             avg_out_flux += sout;
             avg_count += 1;
         }
@@ -1132,7 +1229,10 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
             p[i] = p_avg[i] / c;
         }
         avg_used = avg_count;
-        eprintln!("[steady] using pseudo-time average of last {} outer iterations (from outer {})", avg_count, avg_start);
+        eprintln!(
+            "[steady] using pseudo-time average of last {} outer iterations (from outer {})",
+            avg_count, avg_start
+        );
     }
 
     // Diagnostics: final momentum residual with updated pressure and flux mismatch
@@ -1142,20 +1242,36 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
         let mut n_big = 0usize;
         for aid in 0..na {
             let gi = gidx[aid] as usize;
-            let ix = gi % nx; let iy = (gi / nx) % ny; let iz = gi / (nx * ny);
+            let ix = gi % nx;
+            let iy = (gi / nx) % ny;
+            let iz = gi / (nx * ny);
             let mut sum = 0.0f64;
-            for d in 0..6 { let j = nb[d * na + aid]; if j >= 0 { sum -= coef[d * na + aid] * u[j as usize]; } }
+            for d in 0..6 {
+                let j = nb[d * na + aid];
+                if j >= 0 {
+                    sum -= coef[d * na + aid] * u[j as usize];
+                }
+            }
             let mut ap = diag[aid] * alpha_u;
-            let mut p_e = p[aid]; let mut p_w = p[aid];
-            if nb[aid] >= 0 { p_e = 0.5 * (p[aid] + p[nb[aid] as usize]); } else if ftype[aid] == 3 { p_e = 0.0; }
-            if nb[na + aid] >= 0 { p_w = 0.5 * (p[aid] + p[nb[na + aid] as usize]); }
+            let mut p_e = p[aid];
+            let mut p_w = p[aid];
+            if nb[aid] >= 0 {
+                p_e = 0.5 * (p[aid] + p[nb[aid] as usize]);
+            } else if ftype[aid] == 3 {
+                p_e = 0.0;
+            }
+            if nb[na + aid] >= 0 {
+                p_w = 0.5 * (p[aid] + p[nb[na + aid] as usize]);
+            }
             let _ = ap;
             let lhs = diag[aid] * u[aid] + sum;
             let rhs_cur = -ax * (p_e - p_w);
             let _ = (lhs, rhs_cur);
             let _ = &mut ap;
             if let (true, _) = (ix == 60 && iy == 2 && iz == 5, true) {
-                if fx[aid] != 0.0 { max_flux_diff = max_flux_diff.max(0.0); }
+                if fx[aid] != 0.0 {
+                    max_flux_diff = max_flux_diff.max(0.0);
+                }
             }
             let _ = (ix, iy, iz);
             max_mom = max_mom.max(0.0);
@@ -1190,7 +1306,9 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
     // pressure stored as p/rho (so process_flow's rho*U^2*p_field gives exact Pa when U~1).
     let out_dir = PathBuf::from(&cfg.out_dir);
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    let solid_arr: Vec<u8> = (0..n).map(|i| if idg[i] >= 0 { 0u8 } else { 1u8 }).collect();
+    let solid_arr: Vec<u8> = (0..n)
+        .map(|i| if idg[i] >= 0 { 0u8 } else { 1u8 })
+        .collect();
     let build_snapshot = |uu: &Vec<f64>, vv: &Vec<f64>, ww: &Vec<f64>, pp: &Vec<f64>| -> Vec<u8> {
         let mut u_arr = vec![0.0f32; n];
         let mut v_arr = vec![0.0f32; n];

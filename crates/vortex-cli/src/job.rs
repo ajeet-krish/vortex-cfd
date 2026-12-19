@@ -7,7 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vortex_ir::{CaseDocument, CheckOverrides, Dimension, GeometryKind, SolverBackend};
+use vortex_ir::{
+    parse_stl_bytes, BoundaryKind, CaseDocument, CheckOverrides, Dimension, GeometryKind,
+    MeshFormat, SolverBackend,
+};
 use vortex_lbm::RunBackend;
 use vortex_lbm::RunBudget;
 
@@ -227,8 +230,7 @@ pub fn load_input(path: &Path) -> Result<Input, CliError> {
             job.deliverables.clone()
         };
         let checks = job.checks.clone().or_else(|| case.checks.clone());
-        let allow_outside_envelope =
-            job.allow_outside_envelope || case.allow_outside_envelope;
+        let allow_outside_envelope = job.allow_outside_envelope || case.allow_outside_envelope;
         Ok(Input {
             input_path: path.to_path_buf(),
             kind: "job".to_string(),
@@ -367,6 +369,649 @@ fn issue(
     }
 }
 
+fn approx(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+}
+
+fn approx_vec3(v: [f64; 3], expected: [f64; 3]) -> bool {
+    approx(v[0], expected[0]) && approx(v[1], expected[1]) && approx(v[2], expected[2])
+}
+
+fn finite_vec3(v: [f64; 3]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
+
+/// Resolve a declared boundary set to what the solvers actually implement.
+/// Unsupported kinds, targets, or values are errors: the solver never silently
+/// substitutes a different boundary condition.
+fn validate_boundaries(input: &Input, errors: &mut Vec<ValidationIssue>) {
+    let case = &input.case;
+    let dim = case.dimension;
+    let compressible =
+        case.backend == SolverBackend::CompressibleFvm && input.analysis != "thermal";
+    let has_moving = case
+        .boundaries
+        .iter()
+        .any(|b| matches!(b.kind, BoundaryKind::MovingWall { .. }));
+    let u_ref = if compressible {
+        case.fluid.mach
+    } else {
+        case.fluid.u_inflow
+    };
+    let mut moving_count = 0usize;
+    for (i, bc) in case.boundaries.iter().enumerate() {
+        let field = format!("case.boundaries[{i}]");
+        let target = bc.target_patch.as_str();
+        match &bc.kind {
+            BoundaryKind::VelocityInlet { velocity } => {
+                if target != "west" {
+                    errors.push(issue(
+                        "boundary_target_unsupported",
+                        format!("velocity inlet on '{}' is not mapped by the solver", target),
+                        Some(&format!("{field}.target_patch")),
+                        Some("the solver applies the velocity inlet on \"west\"; set target_patch to \"west\""),
+                    ));
+                }
+                if !approx_vec3(*velocity, [u_ref, 0.0, 0.0]) {
+                    let source = if compressible {
+                        "case.fluid.mach"
+                    } else {
+                        "case.fluid.u_inflow"
+                    };
+                    errors.push(issue(
+                        "boundary_value_unsupported",
+                        format!(
+                            "declared inlet velocity {:?} differs from the solver value [{:.4}, 0, 0] from {}",
+                            velocity, u_ref, source
+                        ),
+                        Some(&format!("{field}.kind")),
+                        Some(&format!("set {} to the intended velocity and use [u, 0, 0] in the boundary", source)),
+                    ));
+                }
+            }
+            BoundaryKind::PressureOutlet { p_gauge } => {
+                if target != "east" {
+                    errors.push(issue(
+                        "boundary_target_unsupported",
+                        format!("pressure outlet on '{}' is not mapped by the solver", target),
+                        Some(&format!("{field}.target_patch")),
+                        Some("the solver applies the pressure outlet on \"east\"; set target_patch to \"east\""),
+                    ));
+                }
+                if !approx(*p_gauge, 0.0) {
+                    errors.push(issue(
+                        "boundary_value_unsupported",
+                        format!("declared gauge pressure {p_gauge} is not supported; the solver fixes zero gauge pressure"),
+                        Some(&format!("{field}.kind")),
+                        Some("set p_gauge to 0.0"),
+                    ));
+                }
+            }
+            BoundaryKind::MovingWall { velocity } => {
+                moving_count += 1;
+                if compressible {
+                    errors.push(issue(
+                        "boundary_unsupported",
+                        "moving walls are not implemented by the compressible FVM solver",
+                        Some(&format!("{field}.kind")),
+                        Some("remove the MovingWall boundary or use the LBM solver"),
+                    ));
+                    continue;
+                }
+                let expected_target = match dim {
+                    Dimension::D2 => "north",
+                    Dimension::D3 => "top",
+                };
+                if target != expected_target {
+                    errors.push(issue(
+                        "boundary_target_unsupported",
+                        format!(
+                            "moving wall on '{}' is not mapped; the lid is {}",
+                            target, expected_target
+                        ),
+                        Some(&format!("{field}.target_patch")),
+                        Some(&format!("set target_patch to \"{}\"", expected_target)),
+                    ));
+                }
+                if !approx_vec3(*velocity, [u_ref, 0.0, 0.0]) {
+                    errors.push(issue(
+                        "boundary_value_unsupported",
+                        format!(
+                            "declared moving wall velocity {:?} differs from case.fluid.u_inflow [{:.4}, 0, 0]",
+                            velocity, u_ref
+                        ),
+                        Some(&format!("{field}.kind")),
+                        Some("set case.fluid.u_inflow to the lid speed and use [u, 0, 0]"),
+                    ));
+                }
+            }
+            BoundaryKind::NoSlipWall | BoundaryKind::SlipWall => {
+                let is_slip = matches!(bc.kind, BoundaryKind::SlipWall);
+                let geometry_target = target.starts_with("geo-") || target.starts_with("geometry");
+                if geometry_target {
+                    if is_slip {
+                        errors.push(issue(
+                            "boundary_unsupported",
+                            "SlipWall on a geometry target is not implemented; solid obstacles use no-slip",
+                            Some(&format!("{field}.kind")),
+                            Some("use NoSlipWall on geometry targets"),
+                        ));
+                    }
+                    continue;
+                }
+                if has_moving {
+                    // Lid cavity: all non-lid walls are no-slip bounce-back.
+                    if is_slip {
+                        errors.push(issue(
+                            "boundary_unsupported",
+                            "SlipWall is not implemented inside a lid-cavity case",
+                            Some(&format!("{field}.kind")),
+                            Some("use NoSlipWall for the cavity walls"),
+                        ));
+                    }
+                    continue;
+                }
+                let wall_slip = case.wall_treatment == vortex_ir::WallTreatment::FreeSlip;
+                if is_slip != wall_slip {
+                    let declared = if is_slip { "SlipWall" } else { "NoSlipWall" };
+                    let applied = if wall_slip { "FreeSlip" } else { "NoSlip" };
+                    errors.push(issue(
+                        "boundary_wall_mismatch",
+                        format!(
+                            "{} declares {declared} on '{}' but case.wall_treatment is {applied}",
+                            field, target
+                        ),
+                        Some(&format!("{field}.kind")),
+                        Some("set case.wall_treatment and the boundary kind to the same wall condition"),
+                    ));
+                }
+            }
+            BoundaryKind::HeatFlux { .. } => {
+                errors.push(issue(
+                    "boundary_unsupported",
+                    "HeatFlux boundaries are not mapped by the solver",
+                    Some(&format!("{field}.kind")),
+                    Some("use case.thermal.wall_temp and case.thermal.wall_bc for wall thermal conditions"),
+                ));
+            }
+            BoundaryKind::Symmetry => {
+                errors.push(issue(
+                    "boundary_unsupported",
+                    "Symmetry boundaries are not mapped by the solver",
+                    Some(&format!("{field}.kind")),
+                    Some("use SlipWall, or case.quarter_symmetry for a 3D quarter domain"),
+                ));
+            }
+        }
+    }
+    if moving_count > 1 {
+        errors.push(issue(
+            "boundary_unsupported",
+            format!("{moving_count} moving walls declared; only one lid is implemented"),
+            Some("case.boundaries"),
+            Some("keep a single MovingWall boundary"),
+        ));
+    }
+}
+
+/// Human-readable mapping of the declared boundaries recorded in conventions.
+pub fn boundary_mapping_summary(case: &CaseDocument) -> String {
+    if case.boundaries.is_empty() {
+        return "none declared (solver defaults apply)".to_string();
+    }
+    let mut parts = Vec::new();
+    for bc in &case.boundaries {
+        let detail = match &bc.kind {
+            BoundaryKind::VelocityInlet { velocity } => {
+                format!("inlet(u={:.4})", velocity[0])
+            }
+            BoundaryKind::PressureOutlet { p_gauge } => {
+                format!("pressure_outlet(p={:.4})", p_gauge)
+            }
+            BoundaryKind::NoSlipWall => "no_slip".to_string(),
+            BoundaryKind::SlipWall => "slip".to_string(),
+            BoundaryKind::Symmetry => "symmetry".to_string(),
+            BoundaryKind::MovingWall { velocity } => {
+                format!("moving_wall(u={:.4})", velocity[0])
+            }
+            BoundaryKind::HeatFlux { q_w_m2 } => format!("heat_flux(q={:.4})", q_w_m2),
+        };
+        parts.push(format!("{}={}", bc.target_patch, detail));
+    }
+    parts.join(", ")
+}
+
+fn validate_geometry(input: &Input, errors: &mut Vec<ValidationIssue>) {
+    let case = &input.case;
+    let dim = case.dimension;
+    let compressible =
+        case.backend == SolverBackend::CompressibleFvm && input.analysis != "thermal";
+    let is_3d_solver = dim == Dimension::D3;
+    let base_dir = input
+        .input_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for (i, ent) in case.geometry.iter().enumerate() {
+        if !ent.visible {
+            continue;
+        }
+        let field = format!("case.geometry[{i}]");
+        match &ent.kind {
+            GeometryKind::Sphere { center, radius } => {
+                if !is_3d_solver {
+                    errors.push(issue(
+                        "unsupported_geometry_kind",
+                        "Sphere geometry is not supported in 2D",
+                        Some(&format!("{field}.kind")),
+                        Some("use Circle in 2D or switch the case to 3D"),
+                    ));
+                }
+                if !(center.x.is_finite() && center.y.is_finite() && center.z.is_finite())
+                    || !radius.is_finite()
+                    || *radius <= 0.0
+                {
+                    errors.push(issue(
+                        "invalid_geometry",
+                        "Sphere needs finite center coordinates and a positive radius",
+                        Some(&format!("{field}.kind")),
+                        None,
+                    ));
+                }
+            }
+            GeometryKind::Box3D { min, max } => {
+                if !is_3d_solver {
+                    errors.push(issue(
+                        "unsupported_geometry_kind",
+                        "Box3D geometry is not supported in 2D",
+                        Some(&format!("{field}.kind")),
+                        None,
+                    ));
+                }
+                if !finite_vec3([min.x, min.y, min.z])
+                    || !finite_vec3([max.x, max.y, max.z])
+                    || min.x >= max.x
+                    || min.y >= max.y
+                    || min.z >= max.z
+                {
+                    errors.push(issue(
+                        "invalid_geometry",
+                        "Box3D needs finite min and max corners with min below max on every axis",
+                        Some(&format!("{field}.kind")),
+                        None,
+                    ));
+                }
+            }
+            GeometryKind::Circle { center, radius } => {
+                if is_3d_solver {
+                    errors.push(issue(
+                        "unsupported_geometry_kind",
+                        "Circle geometry is not supported by the 3D solver",
+                        Some(&format!("{field}.kind")),
+                        Some("use Sphere or Box3D in 3D"),
+                    ));
+                }
+                if !center.x.is_finite()
+                    || !center.y.is_finite()
+                    || !radius.is_finite()
+                    || *radius <= 0.0
+                {
+                    errors.push(issue(
+                        "invalid_geometry",
+                        "Circle needs a finite center and a positive radius",
+                        Some(&format!("{field}.kind")),
+                        None,
+                    ));
+                }
+            }
+            GeometryKind::Rectangle {
+                origin,
+                width,
+                height,
+            } => {
+                if is_3d_solver {
+                    errors.push(issue(
+                        "unsupported_geometry_kind",
+                        "Rectangle geometry is not supported by the 3D solver",
+                        Some(&format!("{field}.kind")),
+                        None,
+                    ));
+                }
+                if !origin.x.is_finite()
+                    || !origin.y.is_finite()
+                    || !width.is_finite()
+                    || !height.is_finite()
+                    || *width <= 0.0
+                    || *height <= 0.0
+                {
+                    errors.push(issue(
+                        "invalid_geometry",
+                        "Rectangle needs finite origin and positive width and height",
+                        Some(&format!("{field}.kind")),
+                        None,
+                    ));
+                }
+            }
+            GeometryKind::Polygon { points } => {
+                if is_3d_solver {
+                    errors.push(issue(
+                        "unsupported_geometry_kind",
+                        "Polygon geometry is not supported by the 3D solver",
+                        Some(&format!("{field}.kind")),
+                        None,
+                    ));
+                }
+                if points.len() < 3 || points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+                    errors.push(issue(
+                        "invalid_geometry",
+                        "Polygon needs at least 3 finite points",
+                        Some(&format!("{field}.kind")),
+                        None,
+                    ));
+                }
+            }
+            GeometryKind::NacaAirfoil {
+                digits,
+                chord,
+                aoa_deg,
+                center,
+            } => {
+                if is_3d_solver {
+                    errors.push(issue(
+                        "unsupported_geometry_kind",
+                        "NacaAirfoil geometry is not supported by the 3D solver",
+                        Some(&format!("{field}.kind")),
+                        None,
+                    ));
+                }
+                if !(digits.len() == 4 && digits.chars().all(|c| c.is_ascii_digit()))
+                    || !chord.is_finite()
+                    || *chord <= 0.0
+                    || !aoa_deg.is_finite()
+                    || !center.x.is_finite()
+                    || !center.y.is_finite()
+                {
+                    errors.push(issue(
+                        "invalid_geometry",
+                        "NacaAirfoil needs 4 digits, positive chord, finite angle and center",
+                        Some(&format!("{field}.kind")),
+                        None,
+                    ));
+                }
+            }
+            GeometryKind::MeshFile {
+                path,
+                format,
+                scale,
+                rotate_z_to_x: _,
+                offset,
+                invert_mask: _,
+            } => {
+                if !is_3d_solver {
+                    errors.push(issue(
+                        "unsupported_geometry_kind",
+                        "mesh files are not implemented in 2D",
+                        Some(&format!("{field}.kind")),
+                        Some("use Circle, Rectangle, Polygon, or NacaAirfoil in 2D"),
+                    ));
+                    continue;
+                }
+                if *format != MeshFormat::Stl {
+                    errors.push(issue(
+                        "unsupported_geometry_format",
+                        format!(
+                            "mesh format {:?} is not supported; only STL is implemented",
+                            format
+                        ),
+                        Some(&format!("{field}.kind.format")),
+                        Some("export the geometry as STL (binary or ASCII)"),
+                    ));
+                    continue;
+                }
+                if let Some(scale) = scale {
+                    if !scale.is_finite() || *scale <= 0.0 {
+                        errors.push(issue(
+                            "invalid_geometry",
+                            "mesh scale must be finite and positive",
+                            Some(&format!("{field}.kind.scale")),
+                            None,
+                        ));
+                    }
+                }
+                if let Some(offset) = offset {
+                    if !finite_vec3(*offset) {
+                        errors.push(issue(
+                            "invalid_geometry",
+                            "mesh offset must be finite",
+                            Some(&format!("{field}.kind.offset")),
+                            None,
+                        ));
+                    }
+                }
+                // The solver reads the mesh path relative to the process
+                // working directory. Validate exactly that path so a missing
+                // or unreadable STL cannot be silently ignored.
+                let process_path = Path::new(path);
+                if !process_path.exists() {
+                    let relative = base_dir.join(path);
+                    if relative.exists() {
+                        errors.push(issue(
+                            "mesh_path_relative_to_input",
+                            format!(
+                                "mesh '{}' exists relative to the input file but the solver reads paths from the working directory",
+                                path
+                            ),
+                            Some(&format!("{field}.kind.path")),
+                            Some("use an absolute path or run from the directory containing the mesh path"),
+                        ));
+                    } else {
+                        errors.push(issue(
+                            "missing_mesh",
+                            format!("mesh file '{}' not found from the working directory", path),
+                            Some(&format!("{field}.kind.path")),
+                            Some("use an absolute path or run from the directory containing the mesh"),
+                        ));
+                    }
+                    continue;
+                }
+                match fs::read(process_path) {
+                    Err(e) => errors.push(issue(
+                        "unreadable_mesh",
+                        format!("failed to read mesh '{}': {e}", path),
+                        Some(&format!("{field}.kind.path")),
+                        Some("check file permissions and path"),
+                    )),
+                    Ok(bytes) => match parse_stl_bytes(path, &bytes) {
+                        Err(e) => errors.push(issue(
+                            "invalid_mesh",
+                            format!("failed to parse STL '{}': {e}", path),
+                            Some(&format!("{field}.kind.path")),
+                            Some("export a valid binary or ASCII STL with at least one triangle"),
+                        )),
+                        Ok(geom) if geom.triangles.is_empty() => errors.push(issue(
+                            "invalid_mesh",
+                            format!("STL '{}' contains no triangles", path),
+                            Some(&format!("{field}.kind.path")),
+                            Some("export the closed surface as STL"),
+                        )),
+                        Ok(_) => {}
+                    },
+                }
+            }
+        }
+    }
+    if compressible && case.geometry.is_empty() {
+        // Root-finding and external flow cases still work without a body;
+        // no error here, just noting the branch is intentional.
+    }
+}
+
+fn validate_thermal_and_options(input: &Input, errors: &mut Vec<ValidationIssue>) {
+    let case = &input.case;
+    let dim = case.dimension;
+    let compressible =
+        case.backend == SolverBackend::CompressibleFvm && input.analysis != "thermal";
+    if dim == Dimension::D2 {
+        if case.trt {
+            errors.push(issue(
+                "trt_requires_3d",
+                "case.trt is implemented only by the 3D LBM solver",
+                Some("case.trt"),
+                Some("set trt to false or use a 3D case"),
+            ));
+        }
+        if case.quarter_symmetry {
+            errors.push(issue(
+                "quarter_symmetry_requires_3d",
+                "case.quarter_symmetry is implemented only by the 3D LBM solver",
+                Some("case.quarter_symmetry"),
+                Some("set quarter_symmetry to false or use a 3D case"),
+            ));
+        }
+    }
+    if compressible {
+        for (flag, name) in [
+            (case.trt, "trt"),
+            (case.quarter_symmetry, "quarter_symmetry"),
+            (case.internal_flow, "internal_flow"),
+        ] {
+            if flag {
+                errors.push(issue(
+                    "option_unsupported_for_solver",
+                    format!("case.{name} is not implemented by the compressible FVM solver"),
+                    Some(&format!("case.{name}")),
+                    Some("remove the option or use the LBM solver"),
+                ));
+            }
+        }
+    }
+    if let Some(t) = &case.thermal {
+        if compressible {
+            errors.push(issue(
+                "thermal_unsupported_backend",
+                "case.thermal is not implemented by the compressible FVM solver",
+                Some("case.thermal"),
+                Some("remove the thermal block or use the LBM solver"),
+            ));
+        }
+        if input.analysis == "lbm" && dim == Dimension::D2 {
+            errors.push(issue(
+                "thermal_requires_thermal_analysis",
+                "a 2D case with case.thermal requires analysis \"thermal\"",
+                Some("analysis"),
+                Some("set analysis to \"thermal\""),
+            ));
+        }
+        let nx = if dim == Dimension::D2 {
+            case.grid.nx.max(32) as f64
+        } else {
+            case.grid.nx.max(16) as f64
+        };
+        let ny = if dim == Dimension::D2 {
+            case.grid.ny.max(32) as f64
+        } else {
+            case.grid.ny.max(16) as f64
+        };
+        let nz = if dim == Dimension::D3 {
+            case.grid.nz.max(16) as f64
+        } else {
+            1.0
+        };
+        let dx = case.grid.lx / nx;
+        let dy = case.grid.ly / ny;
+        let dz = if dim == Dimension::D3 {
+            case.grid.lz / nz
+        } else {
+            dx
+        };
+        let cubic = approx(dx, dy) && (dim != Dimension::D3 || approx(dx, dz));
+        if !cubic {
+            errors.push(issue(
+                "thermal_requires_cubic_cells",
+                format!(
+                    "thermal physics requires cubic cells, got dx={dx:.6}, dy={dy:.6}, dz={dz:.6}"
+                ),
+                Some("case.thermal"),
+                Some("adjust grid spacing or domain lengths so dx, dy and dz match"),
+            ));
+        }
+        if !(t.prandtl.is_finite() && t.prandtl > 0.0) {
+            errors.push(issue(
+                "invalid_thermal_params",
+                "thermal.prandtl must be finite and positive",
+                Some("case.thermal.prandtl"),
+                None,
+            ));
+        }
+        if !(t.delta_t_ref.is_finite() && t.delta_t_ref > 0.0) {
+            errors.push(issue(
+                "invalid_thermal_params",
+                "thermal.delta_t_ref must be finite and positive",
+                Some("case.thermal.delta_t_ref"),
+                None,
+            ));
+        }
+        if !(t.u_phys.is_finite() && t.u_phys > 0.0) {
+            errors.push(issue(
+                "invalid_thermal_params",
+                "thermal.u_phys must be finite and positive",
+                Some("case.thermal.u_phys"),
+                None,
+            ));
+        }
+        if !finite_vec3(t.gravity) || !t.beta.is_finite() {
+            errors.push(issue(
+                "invalid_thermal_params",
+                "thermal.gravity and thermal.beta must be finite",
+                Some("case.thermal"),
+                None,
+            ));
+        }
+        if let Some(bc) = &t.wall_bc {
+            if bc != "fixed" && bc != "adiabatic" {
+                errors.push(issue(
+                    "invalid_thermal_params",
+                    format!("thermal.wall_bc '{bc}' is not supported"),
+                    Some("case.thermal.wall_bc"),
+                    Some("use \"fixed\" or \"adiabatic\""),
+                ));
+            }
+        }
+    }
+    if !(case.fluid.reynolds.is_finite() && case.fluid.reynolds > 0.0) {
+        errors.push(issue(
+            "invalid_fluid_params",
+            "fluid.reynolds must be finite and positive",
+            Some("case.fluid.reynolds"),
+            None,
+        ));
+    }
+    if !(case.fluid.u_inflow.is_finite() && case.fluid.u_inflow > 0.0) {
+        errors.push(issue(
+            "invalid_fluid_params",
+            "fluid.u_inflow must be finite and positive",
+            Some("case.fluid.u_inflow"),
+            None,
+        ));
+    }
+    if !(case.fluid.mach.is_finite() && case.fluid.mach > 0.0) {
+        errors.push(issue(
+            "invalid_fluid_params",
+            "fluid.mach must be finite and positive",
+            Some("case.fluid.mach"),
+            None,
+        ));
+    }
+    if !(case.fluid.gamma.is_finite() && case.fluid.gamma > 1.0) {
+        errors.push(issue(
+            "invalid_fluid_params",
+            "fluid.gamma must be finite and greater than 1",
+            Some("case.fluid.gamma"),
+            None,
+        ));
+    }
+}
+
 /// Validate schema and references without allocating solver buffers.
 pub fn validate_input(input: &Input) -> ValidationReport {
     let mut errors = Vec::new();
@@ -487,28 +1132,9 @@ pub fn validate_input(input: &Input) -> ValidationReport {
         ));
     }
 
-    let base_dir = input
-        .input_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    for (i, ent) in case.geometry.iter().enumerate() {
-        if !ent.visible {
-            continue;
-        }
-        if let GeometryKind::MeshFile { path, .. } = &ent.kind {
-            let direct = Path::new(path);
-            let relative = base_dir.join(path);
-            if !direct.exists() && !relative.exists() {
-                errors.push(issue(
-                    "missing_mesh",
-                    format!("mesh file '{}' not found", path),
-                    Some(&format!("case.geometry[{i}].path")),
-                    Some("checked relative to the working directory and the input file directory"),
-                ));
-            }
-        }
-    }
+    validate_geometry(input, &mut errors);
+    validate_boundaries(input, &mut errors);
+    validate_thermal_and_options(input, &mut errors);
     if case.boundaries.is_empty() {
         warnings.push(issue(
             "no_boundaries",
@@ -523,7 +1149,7 @@ pub fn validate_input(input: &Input) -> ValidationReport {
         let mut probe = RunBudget::default();
         if let Err(err) = apply_job_budget(&mut probe, jb) {
             errors.push(issue(
-                &err.code().to_string(),
+                err.code(),
                 err.message().to_string(),
                 err.field(),
                 err.hint(),

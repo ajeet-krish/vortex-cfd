@@ -19,21 +19,21 @@
       "name": "velocity_magnitude",
       "required_fields": ["snapshot.speed"],
       "artifact": "field.vtk or snapshot_3d.bin",
-      "command": "scripts/postprocess.py or scripts/postprocess_3d.py",
+      "command": "no built-in postprocess script in this release; read field.vtk or snapshot_3d.bin with ParaView or Python",
       "blocking": false
     },
     {
       "name": "pressure_cp",
       "required_fields": ["snapshot.pressure", "surface_cp.json"],
       "artifact": "surface_cp.json or field.vtk",
-      "command": "scripts/postprocess_3d.py",
+      "command": "surface_cp.json and surface_cp.vtk are written by vortex run for 3D solid surfaces",
       "blocking": false
     },
     {
       "name": "vorticity",
       "required_fields": ["snapshot.vorticity"],
       "artifact": "snapshot.json",
-      "command": "scripts/postprocess.py",
+      "command": "no built-in postprocess script in this release; derive vorticity from snapshot.json velocity components",
       "blocking": false
     }
   ]

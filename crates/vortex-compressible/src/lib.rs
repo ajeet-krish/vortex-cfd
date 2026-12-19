@@ -96,6 +96,9 @@ mod tests {
         let p_inf = 1.0 / 1.4;
         let p_max = snap.pressure.iter().copied().fold(0.0f32, f32::max);
         let p_ratio = p_max / p_inf;
-        assert!(p_ratio > 3.0, "expected strong bow shock p_max/p_inf > 3.0, got {p_ratio}");
+        assert!(
+            p_ratio > 3.0,
+            "expected strong bow shock p_max/p_inf > 3.0, got {p_ratio}"
+        );
     }
 }

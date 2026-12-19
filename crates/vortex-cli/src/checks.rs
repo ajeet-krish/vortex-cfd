@@ -4,10 +4,9 @@
 use std::fs;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use vortex_ir::{BoundaryKind, CaseDocument, CheckOverrides};
-use vortex_lbm::BudgetSummary;
 
 use crate::contract::{
     atomic_write, CheckPolicy, CheckResult, CliError, Conventions, DeliverableStatus, Diagnostic,
@@ -177,8 +176,6 @@ pub fn resolve_policy(
 }
 
 pub struct VerificationInputs<'a> {
-    pub analysis: &'a str,
-    pub case: &'a CaseDocument,
     pub steps_requested: u32,
     pub steps_completed: u64,
     pub diverged: bool,
@@ -573,7 +570,7 @@ pub fn evaluate_deliverables(
                 }
             }
             "history" | "residual_history" => {
-                if history.len() >= 1 {
+                if !history.is_empty() {
                     ("satisfied", format!("{} history samples", history.len()), Some("history.jsonl".to_string()))
                 } else {
                     ("not_satisfied", "history missing".to_string(), None)
@@ -586,8 +583,19 @@ pub fn evaluate_deliverables(
             ),
             "time_averaged_cd" | "time_averaged_cl" | "cd" | "cl" => {
                 if verification.averaging_window.is_some() {
-                    ("satisfied", format!("{} check: {}", if name.contains("cd") { "force_convergence" } else { "force_convergence" }, verification.steady_or_oscillatory), Some("result.json".to_string()))
-                } else if verification.checks.iter().any(|c| c.code == "force_convergence" && c.detail.contains("no force")) {
+                    (
+                        "satisfied",
+                        format!(
+                            "force_convergence check: {}",
+                            verification.steady_or_oscillatory
+                        ),
+                        Some("result.json".to_string()),
+                    )
+                } else if verification
+                    .checks
+                    .iter()
+                    .any(|c| c.code == "force_convergence" && c.detail.contains("no force"))
+                {
                     ("blocked", "case has no force-producing obstacle".to_string(), None)
                 } else {
                     ("not_satisfied", "insufficient force averaging window".to_string(), None)
@@ -672,6 +680,7 @@ pub fn base_conventions(case: &CaseDocument, analysis: &str) -> Conventions {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn svg_plot(title: &str, series: &[(String, Vec<(f64, f64)>, String)], y_log: bool) -> String {
     let w = 640.0f64;
     let h = 260.0f64;
@@ -819,8 +828,12 @@ pub struct PlanSpec {
     pub max_memory_bytes: Option<u64>,
     pub unthrottled: bool,
     pub allow_outside_envelope: bool,
+    /// Destructive overwrite flag. It changes what the run may replace, so it
+    /// must be part of the approved plan hash.
+    pub force: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_plan_spec(
     case: &CaseDocument,
     analysis: &str,
@@ -830,6 +843,7 @@ pub fn build_plan_spec(
     out_dir: Option<&Path>,
     budget: &vortex_lbm::RunBudget,
     allow_outside_envelope: bool,
+    force: bool,
 ) -> PlanSpec {
     PlanSpec {
         schema_version: "1".to_string(),
@@ -847,6 +861,7 @@ pub fn build_plan_spec(
         max_memory_bytes: budget.max_memory_bytes,
         unthrottled: budget.unthrottled,
         allow_outside_envelope,
+        force,
     }
 }
 
@@ -854,19 +869,6 @@ pub fn plan_hash(spec: &PlanSpec) -> Result<String, CliError> {
     let text = serde_json::to_string(spec)
         .map_err(|e| CliError::Other(format!("failed to serialize plan spec: {e}")))?;
     Ok(sha256_hex(text.as_bytes()))
-}
-
-pub fn empty_budget_summary() -> BudgetSummary {
-    BudgetSummary {
-        gpu_duty: 0.0,
-        batch_target_ms: 0,
-        max_threads: 0,
-        effective_threads: 0,
-        max_memory_fraction: 0.0,
-        max_memory_bytes: 0,
-        backend: vortex_lbm::RunBackend::Auto,
-        unthrottled: false,
-    }
 }
 
 pub fn history_to_jsonl(history: &[HistoryRow]) -> Result<String, CliError> {

@@ -5,8 +5,11 @@ Pure-Rust CFD solver workspace with an agent-forward CLI. Case studies and the r
 ## Commands
 
 - Build and test: `cargo build --workspace`, `cargo test --workspace`
+- CI mirror: `bash scripts/ci.sh` (fast contract only: `bash scripts/ci.sh --contract-only`)
 - CLI smoke: `cargo run -p vortex-cli -- validate`
 - Diagnostics registry check: `python3 scripts/check_diagnostics_registry.py`
+- Contract drift check: `python3 scripts/check_contract_drift.py`
+- Agent eval harness: `python3 scripts/agent_eval.py --out benchmarks/agent_eval/baseline.json`
 - Release build: `cargo build --release -p vortex-cli`
 - Soak test (GPU lock, timeout, concurrent jobs): `scripts/soak.sh`
 

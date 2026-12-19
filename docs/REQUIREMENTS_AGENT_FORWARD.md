@@ -66,8 +66,8 @@ reproducibility).
   queried from disk in one call. Clean stop writes partial artifacts. Resume or
   continue from snapshot is unsupported and stated. ETA is best effort or
   unknown. No hard run-duration cap beyond budgets and timeout.
-- Interfaces: generic shell-capable agent and Claude Code or Codex style CLIs
-  without MCP. MCP remains a documented optional P2 interface.
+- Interfaces: generic shell-capable agent and Claude Code or Codex style CLIs.
+  The interface is the CLI plus skill only; MCP is not planned.
 
 ## Default tolerances (resolved)
 
@@ -185,8 +185,7 @@ deliverables, explanation, diagnostics, provenance, determinism, compressible
 and FSI disclosure, RT-3 gate.
 
 P1: benchmark and grid-independence advisory checks, plot catalog and default
-plots, batch/sweep verdicts and approvals, retention protection, MCP optional
-at P2.
+plots, batch/sweep verdicts and approvals, retention protection.
 
 Open items: exact third reference task execution record for supersonic case;
 secondary platform enumeration beyond Apple Silicon first and Linux CI best

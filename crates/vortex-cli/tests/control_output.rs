@@ -219,7 +219,12 @@ fn run_writes_artifacts_and_refuses_overwrite_without_force() {
         .args(["--approve", &hash])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_bounded(&out.stdout, "run --json");
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["status"], "ok");
@@ -233,13 +238,22 @@ fn run_writes_artifacts_and_refuses_overwrite_without_force() {
     assert!(result_json["verification"]["verdict"].is_string());
     assert!(result_json["provenance"]["approval"]["plan_hash"] == hash);
     for name in [
-        "job.json", "result.json", "manifest.json", "history.jsonl", "logs/solver.log",
-        "snapshot.json", "field.vtk",
+        "job.json",
+        "result.json",
+        "manifest.json",
+        "history.jsonl",
+        "logs/solver.log",
+        "snapshot.json",
+        "field.vtk",
     ] {
         assert!(out_dir.join(name).exists(), "missing {name}");
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(text.trim().lines().count(), 1, "stdout must be one JSON line");
+    assert_eq!(
+        text.trim().lines().count(),
+        1,
+        "stdout must be one JSON line"
+    );
 
     let again = vortex()
         .args(["run"])
@@ -254,7 +268,12 @@ fn run_writes_artifacts_and_refuses_overwrite_without_force() {
     assert_eq!(v["error"]["code"], "output_exists");
     assert_eq!(v["error"]["field"], "out");
 
-    let res = vortex().args(["result"]).arg(&out_dir).arg("--json").output().unwrap();
+    let res = vortex()
+        .args(["result"])
+        .arg(&out_dir)
+        .arg("--json")
+        .output()
+        .unwrap();
     assert!(res.status.success());
     assert_bounded(&res.stdout, "result");
     let v: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
@@ -262,7 +281,12 @@ fn run_writes_artifacts_and_refuses_overwrite_without_force() {
     assert!(v["verification_verdict"].is_string());
 
     for verb in ["status", "verify"] {
-        let st = vortex().args([verb]).arg(&out_dir).arg("--json").output().unwrap();
+        let st = vortex()
+            .args([verb])
+            .arg(&out_dir)
+            .arg("--json")
+            .output()
+            .unwrap();
         assert!(st.status.success());
         assert_bounded(&st.stdout, verb);
         let v: serde_json::Value = serde_json::from_slice(&st.stdout).unwrap();
@@ -271,12 +295,29 @@ fn run_writes_artifacts_and_refuses_overwrite_without_force() {
         assert_eq!(v["eta"], "unknown");
     }
 
-    let forced = vortex()
+    // The overwrite flag is part of the approved plan: reusing the original
+    // hash with --force must be refused, and a plan made with --force must
+    // produce a different hash.
+    let forced_with_old_hash = vortex()
         .args(["run"])
         .arg(&case)
         .args(["--steps", "40", "--cpu", "--json", "--force", "--out"])
         .arg(&out_dir)
         .args(["--approve", &hash])
+        .output()
+        .unwrap();
+    assert_eq!(forced_with_old_hash.status.code(), Some(4));
+    let v: serde_json::Value = serde_json::from_slice(&forced_with_old_hash.stdout).unwrap();
+    assert_eq!(v["error"]["code"], "approval_mismatch");
+
+    let forced_hash = plan_hash_for(&case, &out_dir, &["--force"]);
+    assert_ne!(forced_hash, hash, "force must change the plan hash");
+    let forced = vortex()
+        .args(["run"])
+        .arg(&case)
+        .args(["--steps", "40", "--cpu", "--json", "--force", "--out"])
+        .arg(&out_dir)
+        .args(["--approve", &forced_hash])
         .output()
         .unwrap();
     assert_eq!(forced.status.code(), Some(0));

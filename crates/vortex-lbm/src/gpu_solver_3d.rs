@@ -86,10 +86,11 @@ impl GpuLbmSolver3D {
         let backend_name = format!("GPU-LBM-3D ({:?})", info.backend);
 
         let adapter_limits = adapter.limits();
-        let mut required_limits = wgpu::Limits::default();
-        required_limits.max_storage_buffer_binding_size =
-            adapter_limits.max_storage_buffer_binding_size;
-        required_limits.max_buffer_size = adapter_limits.max_buffer_size;
+        let required_limits = wgpu::Limits {
+            max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
+            max_buffer_size: adapter_limits.max_buffer_size,
+            ..Default::default()
+        };
 
         let n_cells = (config.nx as usize) * (config.ny as usize) * (config.nz as usize);
         let f_bytes = (n_cells * NUM_DIRS_3D * std::mem::size_of::<f32>()) as u64;

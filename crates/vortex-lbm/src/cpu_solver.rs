@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop)]
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -47,11 +48,7 @@ impl CpuLbmSolver {
         }
 
         let f_next = f.clone();
-        let initial_mass = config
-            .solid_mask
-            .iter()
-            .filter(|&&s| s == 0)
-            .count() as f64;
+        let initial_mass = config.solid_mask.iter().filter(|&&s| s == 0).count() as f64;
         Self {
             config,
             f,
@@ -285,7 +282,7 @@ impl CpuLbmSolver {
         // momentum equally, so velocities are unchanged.
         if !diverged
             && self.config.mode == CaseMode::ChannelFlow
-            && self.step % 50 == 0
+            && self.step.is_multiple_of(50)
             && self.initial_mass > 0.0
         {
             let nx = self.config.nx as usize;

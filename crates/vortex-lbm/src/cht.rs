@@ -1,3 +1,12 @@
+#![allow(
+    dead_code,
+    unused_labels,
+    unused_assignments,
+    clippy::needless_range_loop,
+    clippy::ptr_arg,
+    clippy::too_many_arguments
+)]
+// Legacy hidden solver code retained for studies until Phase 1 FVM consolidation.
 //! Steady conjugate heat transfer (CHT) finite-volume solver on a Cartesian
 //! voxel grid, driven by a time-averaged AK-Vortex 3D LBM velocity snapshot.
 //!
@@ -10,7 +19,7 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use vortex_ir::{parse_stl_bytes, Point3};
 
 use crate::voxelizer::voxelize_stl_triangles;
@@ -278,7 +287,9 @@ fn line_gs_apply(m: &Matrix, columns: &[Vec<i32>], r: &[f32], out: &mut [f32]) {
                 }
             }
             let ns = seg.len();
-            rhs_seg.clear(); cprime.clear(); dprime.clear();
+            rhs_seg.clear();
+            cprime.clear();
+            dprime.clear();
             for (idx, &i) in seg.iter().enumerate() {
                 let mut sum = r[i] as f64;
                 for &d in &[1usize, 3] {
@@ -287,9 +298,17 @@ fn line_gs_apply(m: &Matrix, columns: &[Vec<i32>], r: &[f32], out: &mut [f32]) {
                         sum -= (m.coef[d * na + i] as f64) * (out[j as usize] as f64);
                     }
                 }
-                let a = if idx > 0 { m.coef[5 * na + i] as f64 } else { 0.0 };
+                let a = if idx > 0 {
+                    m.coef[5 * na + i] as f64
+                } else {
+                    0.0
+                };
                 let b = m.diag[i] as f64;
-                let c = if idx + 1 < ns { m.coef[4 * na + i] as f64 } else { 0.0 };
+                let c = if idx + 1 < ns {
+                    m.coef[4 * na + i] as f64
+                } else {
+                    0.0
+                };
                 if idx == 0 {
                     let denom = b.max(1e-30);
                     cprime.push(c / denom);
@@ -332,7 +351,8 @@ fn line_gs_apply(m: &Matrix, columns: &[Vec<i32>], r: &[f32], out: &mut [f32]) {
                 }
             }
             let ns = seg.len();
-            cprime.clear(); dprime.clear();
+            cprime.clear();
+            dprime.clear();
             for (idx, &i) in seg.iter().enumerate() {
                 let mut sum = y[i] as f64;
                 for &d in &[0usize, 2] {
@@ -341,9 +361,17 @@ fn line_gs_apply(m: &Matrix, columns: &[Vec<i32>], r: &[f32], out: &mut [f32]) {
                         sum -= (m.coef[d * na + i] as f64) * (out[j as usize] as f64);
                     }
                 }
-                let a = if idx > 0 { m.coef[5 * na + i] as f64 } else { 0.0 };
+                let a = if idx > 0 {
+                    m.coef[5 * na + i] as f64
+                } else {
+                    0.0
+                };
                 let b = m.diag[i] as f64;
-                let c = if idx + 1 < ns { m.coef[4 * na + i] as f64 } else { 0.0 };
+                let c = if idx + 1 < ns {
+                    m.coef[4 * na + i] as f64
+                } else {
+                    0.0
+                };
                 if idx == 0 {
                     let denom = b.max(1e-30);
                     cprime.push(c / denom);
@@ -366,11 +394,26 @@ fn line_gs_apply(m: &Matrix, columns: &[Vec<i32>], r: &[f32], out: &mut [f32]) {
     }
 }
 
-fn gmres_solve(m_orig: &Matrix, columns: &[Vec<i32>], x_orig: &mut Vec<f32>, tol: f64, restart: usize, max_iter: usize) -> (usize, f64) {
+fn gmres_solve(
+    m_orig: &Matrix,
+    columns: &[Vec<i32>],
+    x_orig: &mut Vec<f32>,
+    tol: f64,
+    restart: usize,
+    max_iter: usize,
+) -> (usize, f64) {
     let na = m_orig.na;
     // Symmetric diagonal scaling: A' = D^-1/2 A D^-1/2, y = D^1/2 x, b' = D^-1/2 b.
-    let inv_sqrt: Vec<f32> = m_orig.diag.iter().map(|&d| 1.0 / (d.max(1e-30) as f64).sqrt() as f32).collect();
-    let sqrt_d: Vec<f32> = m_orig.diag.iter().map(|&d| (d.max(1e-30) as f64).sqrt() as f32).collect();
+    let inv_sqrt: Vec<f32> = m_orig
+        .diag
+        .iter()
+        .map(|&d| 1.0 / (d.max(1e-30) as f64).sqrt() as f32)
+        .collect();
+    let sqrt_d: Vec<f32> = m_orig
+        .diag
+        .iter()
+        .map(|&d| (d.max(1e-30) as f64).sqrt() as f32)
+        .collect();
     let mut m = m_orig.clone();
     for i in 0..na {
         m.diag[i] = 1.0;
@@ -392,7 +435,9 @@ fn gmres_solve(m_orig: &Matrix, columns: &[Vec<i32>], x_orig: &mut Vec<f32>, tol
     let bnorm = norm2(&m.rhs).max(1e-30);
     let mut beta = norm2(&r);
     if beta / bnorm < tol {
-        for i in 0..na { x_orig[i] = x[i] * inv_sqrt[i]; }
+        for i in 0..na {
+            x_orig[i] = x[i] * inv_sqrt[i];
+        }
         return (0, beta / bnorm);
     }
     let mdim = restart;
@@ -407,10 +452,12 @@ fn gmres_solve(m_orig: &Matrix, columns: &[Vec<i32>], x_orig: &mut Vec<f32>, tol
     let mut xwork = vec![0.0f32; na];
 
     'restart: loop {
-        let mut v0: Vec<f32> = r.iter().map(|&val| val / (beta as f32)).collect();
+        let v0: Vec<f32> = r.iter().map(|&val| val / (beta as f32)).collect();
         v.clear();
         v.push(v0);
-        for j in 0..=mdim { g[j] = 0.0; }
+        for j in 0..=mdim {
+            g[j] = 0.0;
+        }
         g[0] = beta;
         let mut k_used = 0usize;
         for j in 0..mdim {
@@ -449,7 +496,9 @@ fn gmres_solve(m_orig: &Matrix, columns: &[Vec<i32>], x_orig: &mut Vec<f32>, tol
                 h[i + 1][j] = -sn[i] * h[i][j] + cs[i] * h[i + 1][j];
                 h[i][j] = tmp;
             }
-            let denom = (h[j][j] * h[j][j] + h[j + 1][j] * h[j + 1][j]).sqrt().max(1e-30);
+            let denom = (h[j][j] * h[j][j] + h[j + 1][j] * h[j + 1][j])
+                .sqrt()
+                .max(1e-30);
             let c = h[j][j] / denom;
             let s_sn = h[j + 1][j] / denom;
             cs[j] = c;
@@ -497,7 +546,9 @@ fn gmres_solve(m_orig: &Matrix, columns: &[Vec<i32>], x_orig: &mut Vec<f32>, tol
         let rel = beta / bnorm;
         eprintln!("[cht]   gmres iter {} rel_res {:.3e}", total_iters, rel);
         if rel < tol || total_iters >= max_iter {
-            for i in 0..na { x_orig[i] = x[i] * inv_sqrt[i]; }
+            for i in 0..na {
+                x_orig[i] = x[i] * inv_sqrt[i];
+            }
             return (total_iters, rel);
         }
     }
@@ -724,7 +775,7 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
     let dx = cfg.grid.lx / gx as f64;
     let dy = cfg.grid.ly / gy as f64;
     let dz = cfg.grid.lz / gz as f64;
-    let cell_vol = dx * dy * dz;
+    let _cell_vol = dx * dy * dz;
     let origin = [-cfg.grid.lx / 2.0, -cfg.grid.ly / 2.0, 0.0];
 
     eprintln!(
@@ -855,10 +906,14 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
     let mut ux = vec![0.0f32; n];
     let mut uy = vec![0.0f32; n];
     let mut uz = vec![0.0f32; n];
-    let ldx = cfg.flow.lbm_spacing_m;
+    let _ldx = cfg.flow.lbm_spacing_m;
     let (lsx, lsy, lsz) = match cfg.flow.lbm_spacing_xyz {
         Some(a) => (a[0], a[1], a[2]),
-        None => (cfg.flow.lbm_spacing_m, cfg.flow.lbm_spacing_m, cfg.flow.lbm_spacing_m),
+        None => (
+            cfg.flow.lbm_spacing_m,
+            cfg.flow.lbm_spacing_m,
+            cfg.flow.lbm_spacing_m,
+        ),
     };
     let lox = cfg.flow.lbm_origin_m;
     let sample = |arr: &Vec<f32>, il: i32, iy: i32, iz: i32| -> f64 {
@@ -984,7 +1039,7 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
         }
     }
     let nf = fg.len();
-    let rhs_l = vec![0.0f32; nf];
+    let _rhs_l = vec![0.0f32; nf];
     let mut diag_l = vec![0.0f32; nf];
     let mut nb_l = vec![-1i32; 6 * nf];
     let mut coef_l = vec![0.0f32; 6 * nf];
@@ -1108,7 +1163,10 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
                     }
                 }
             }
-            eprintln!("[cht] outlet flux trim dq_per_face={:.3e} m3/s over {} faces", dq, n_out_faces);
+            eprintln!(
+                "[cht] outlet flux trim dq_per_face={:.3e} m3/s over {} faces",
+                dq, n_out_faces
+            );
         }
     }
 
@@ -1116,8 +1174,8 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
     let mut peak_div = 0.0f64;
     let mut sum_div = 0.0f64;
     let mut mass_out = 0.0f64;
-    let mut mass_out_net = 0.0f64;
-    let mut neg_out = 0usize;
+    let _mass_out_net = 0.0f64;
+    let neg_out = 0usize;
     for &gi in &fg {
         let i = gi as usize;
         let ix = i % gx;
@@ -1239,7 +1297,11 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
             coef[dir * na + ai] -= c;
             nb[dir * na + ai] = aj as i32;
             diag[aj] += c;
-            let opp = if dir % 2 == 0 { dir + 1 } else { dir - 1 };
+            let opp = if dir.is_multiple_of(2) {
+                dir + 1
+            } else {
+                dir - 1
+            };
             coef[opp * na + aj] -= c;
             nb[opp * na + aj] = ai as i32;
         };
@@ -1277,7 +1339,7 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
                     (dy * dz * kh / dx) as f32
                 } else {
                     let k1 = if pi == 1 { kb } else { kl };
-                    let k2 = if pj == 1 { kb } else { kl };
+                    let _k2 = if pj == 1 { kb } else { kl };
                     (dy * dz * k1 / dx) as f32
                 };
                 add_cond(&mut diag, &mut coef, &mut nb, ai, aj, 0, c);
@@ -1376,7 +1438,7 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
                     (dx * dy * kh / dz) as f32
                 } else {
                     let k1 = if pi == 1 { kb } else { kl };
-                    let k2 = if pj == 1 { kb } else { kl };
+                    let _k2 = if pj == 1 { kb } else { kl };
                     (dx * dy * k1 / dz) as f32
                 };
                 add_cond(&mut diag, &mut coef, &mut nb, ai, aj, 4, c);
@@ -1484,15 +1546,27 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
             let mut pos_off = 0usize;
             for i in 0..na {
                 let di = m.diag[i];
-                if di < dmin { dmin = di; }
-                if di > dmax { dmax = di; }
-                if di <= 0.0 { zero_diag += 1; }
+                if di < dmin {
+                    dmin = di;
+                }
+                if di > dmax {
+                    dmax = di;
+                }
+                if di <= 0.0 {
+                    zero_diag += 1;
+                }
                 for d in 0..6 {
                     let c = m.coef[d * na + i];
                     if m.nb[d * na + i] >= 0 {
-                        if c < cmin { cmin = c; }
-                        if c > cmax { cmax = c; }
-                        if c > 0.0 { pos_off += 1; }
+                        if c < cmin {
+                            cmin = c;
+                        }
+                        if c > cmax {
+                            cmax = c;
+                        }
+                        if c > 0.0 {
+                            pos_off += 1;
+                        }
                     }
                 }
             }
@@ -1500,7 +1574,10 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
         }
         let t_solve = std::time::Instant::now();
         let (iters, rel) = gmres_solve(&m, &g_columns, &mut t_prev, 5e-4, 40, 3000);
-        eprintln!("[cht] gmres iters={iters} residual={rel:.3e} time_s={:.1}", t_solve.elapsed().as_secs_f64());
+        eprintln!(
+            "[cht] gmres iters={iters} residual={rel:.3e} time_s={:.1}",
+            t_solve.elapsed().as_secs_f64()
+        );
         // Diagnostics from model state (theta + T_inlet)
         let t_abs: Vec<f32> = t_prev.iter().map(|&v| v + tin).collect();
         let t = &t_abs;
@@ -1577,7 +1654,11 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
                 field[gi as usize] = t_abs[ai];
             }
             let fname = if cases.len() == 1 {
-                if cfg.output.tag.is_empty() { "temperature.bin".to_string() } else { format!("temperature_{}.bin", cfg.output.tag) }
+                if cfg.output.tag.is_empty() {
+                    "temperature.bin".to_string()
+                } else {
+                    format!("temperature_{}.bin", cfg.output.tag)
+                }
             } else if cfg.output.tag.is_empty() {
                 "temperature_h2000.bin".to_string()
             } else {

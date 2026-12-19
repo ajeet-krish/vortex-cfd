@@ -1,0 +1,11 @@
+{
+  "schema_version": "1",
+  "id": "rt_duct_loss",
+  "name": "Reference task: duct pressure loss",
+  "case": "case.json",
+  "steps": 200,
+  "budget": {
+    "backend": "cpu",
+    "gpu_duty": 0.6
+  }
+}

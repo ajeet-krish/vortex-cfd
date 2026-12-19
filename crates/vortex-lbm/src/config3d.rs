@@ -45,7 +45,7 @@ fn fill_internal_cavities(solid: &mut [u8], nx: u32, ny: u32, nz: u32) {
     let n = nx * ny * nz;
     let mut vis = vec![0u8; n];
     let mut q: VecDeque<usize> = VecDeque::new();
-    let mut push = |idx: usize, solid: &[u8], vis: &mut Vec<u8>, q: &mut VecDeque<usize>| {
+    let push = |idx: usize, solid: &[u8], vis: &mut Vec<u8>, q: &mut VecDeque<usize>| {
         if solid[idx] == 0 && vis[idx] == 0 {
             vis[idx] = 1;
             q.push_back(idx);

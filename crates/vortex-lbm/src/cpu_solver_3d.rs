@@ -154,6 +154,17 @@ impl CpuLbmSolver3D {
         let free_slip_sides = self.config.free_slip_sides;
         let omega_max = self.config.omega_max;
         let internal_flow = self.config.internal_flow;
+        // Side-boundary code, matching the WGSL kernel:
+        // 3 = quarter symmetry, 2 = open sides, 1 = free slip, 0 = no slip.
+        let side_code = if self.config.quarter_symmetry {
+            3u8
+        } else if self.config.open_sides {
+            2u8
+        } else if free_slip_sides {
+            1u8
+        } else {
+            0u8
+        };
 
         let f_in = &self.f;
         let solid = &self.config.solid_mask;
@@ -257,34 +268,63 @@ impl CpuLbmSolver3D {
                         }
                     } else if sx >= nx as i32 {
                         if internal_flow {
+                            // Non-equilibrium extrapolation from the interior
+                            // neighbour plane, matching the WGSL kernel.
+                            let nb = (z * ny + y) * nx + (nx - 2);
                             let mut rc = 0.0f32;
                             let mut ux_c = 0.0f32;
                             let mut uy_c = 0.0f32;
                             let mut uz_c = 0.0f32;
                             for k in 0..NUM_DIRS_3D {
-                                let fk = f_in[k * n_cells + idx];
+                                let fk = f_in[k * n_cells + nb];
                                 rc += fk;
                                 ux_c += fk * (CX3[k] as f32);
                                 uy_c += fk * (CY3[k] as f32);
                                 uz_c += fk * (CZ3[k] as f32);
                             }
                             let inv = if rc > 1e-6 { 1.0 / rc } else { 1.0 };
-                            pop[i] = feq3d(i, 1.0, ux_c * inv, uy_c * inv, uz_c * inv);
+                            ux_c *= inv;
+                            uy_c *= inv;
+                            uz_c *= inv;
+                            let io = OPPOSITE3[i];
+                            pop[i] = feq3d(i, 1.0, ux_c, uy_c, uz_c)
+                                + feq3d(io, 1.0, ux_c, uy_c, uz_c)
+                                - f_in[io * n_cells + nb];
                         } else {
                             let ex_idx = (z * ny + y) * nx + (nx - 2);
                             pop[i] = f_in[i * n_cells + ex_idx];
                         }
                     } else if sy < 0 || sy >= ny as i32 {
-                        if free_slip_sides {
-                            pop[i] = f_in[REFLECT_Y3[i] * n_cells + idx];
-                        } else {
-                            pop[i] = f_in[OPPOSITE3[i] * n_cells + idx];
+                        match side_code {
+                            3 => {
+                                if sy < 0 {
+                                    pop[i] = f_in[REFLECT_Y3[i] * n_cells + idx];
+                                } else {
+                                    pop[i] = f_in[OPPOSITE3[i] * n_cells + idx];
+                                }
+                            }
+                            2 => {
+                                if sy < 0 {
+                                    pop[i] = f_in[REFLECT_Y3[i] * n_cells + idx];
+                                } else {
+                                    pop[i] = feq3d(i, 1.0, u_in, 0.0, 0.0);
+                                }
+                            }
+                            1 => pop[i] = f_in[REFLECT_Y3[i] * n_cells + idx],
+                            _ => pop[i] = f_in[OPPOSITE3[i] * n_cells + idx],
                         }
                     } else if sz < 0 || sz >= nz as i32 {
-                        if free_slip_sides {
-                            pop[i] = f_in[REFLECT_Z3[i] * n_cells + idx];
-                        } else {
-                            pop[i] = f_in[OPPOSITE3[i] * n_cells + idx];
+                        match side_code {
+                            3 => {
+                                if sz < 0 {
+                                    pop[i] = f_in[REFLECT_Z3[i] * n_cells + idx];
+                                } else {
+                                    pop[i] = f_in[OPPOSITE3[i] * n_cells + idx];
+                                }
+                            }
+                            2 => pop[i] = feq3d(i, 1.0, u_in, 0.0, 0.0),
+                            1 => pop[i] = f_in[REFLECT_Z3[i] * n_cells + idx],
+                            _ => pop[i] = f_in[OPPOSITE3[i] * n_cells + idx],
                         }
                     } else {
                         let sidx = ((sz as usize) * ny + (sy as usize)) * nx + (sx as usize);

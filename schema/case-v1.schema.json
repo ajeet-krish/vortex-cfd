@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ajeet-krish/vortex-cfd/schema/case-v1.schema.json",
+  "title": "vortex-cfd case document v1",
+  "description": "Legacy case input accepted by vortex-cli wherever a job is accepted. Unknown top-level keys are rejected. SI units are used for geometry and thermal fields; LBM velocity fields follow the lattice conventions recorded in result.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "dimension", "backend", "grid", "fluid", "geometry", "boundaries"],
+  "properties": {
+    "id": {"type": "string", "minLength": 1, "description": "Stable case identifier used in run ids and benchmark lookup."},
+    "name": {"type": "string", "description": "Human readable case name."},
+    "dimension": {"type": "string", "enum": ["D2", "D3"]},
+    "backend": {"type": "string", "enum": ["GpuLbm", "CompressibleFvm", "OpenFoam", "PinnSurrogate"]},
+    "grid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nx", "ny", "nz", "lx", "ly", "lz"],
+      "properties": {
+        "nx": {"type": "integer", "minimum": 0},
+        "ny": {"type": "integer", "minimum": 0},
+        "nz": {"type": "integer", "minimum": 0},
+        "lx": {"type": "number", "exclusiveMinimum": 0},
+        "ly": {"type": "number", "exclusiveMinimum": 0},
+        "lz": {"type": "number", "minimum": 0}
+      }
+    },
+    "fluid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reynolds", "mach", "gamma", "t_ref", "u_inflow"],
+      "properties": {
+        "reynolds": {"type": "number", "exclusiveMinimum": 0},
+        "mach": {"type": "number", "exclusiveMinimum": 0},
+        "gamma": {"type": "number", "exclusiveMinimum": 1},
+        "t_ref": {"type": "number"},
+        "u_inflow": {"type": "number", "exclusiveMinimum": 0, "description": "Inlet velocity in lattice units for LBM; Mach number reference for compressible cases."}
+      }
+    },
+    "geometry": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/geometry_entity"}
+    },
+    "boundaries": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/boundary_condition"}
+    },
+    "wall_treatment": {"type": "string", "enum": ["FreeSlip", "NoSlip"], "default": "FreeSlip"},
+    "inlet_profile": {"type": "string", "enum": ["Uniform", "Parabolic"], "default": "Uniform"},
+    "ref_length": {"type": ["number", "null"], "description": "Physical Reynolds reference length; null derives it from geometry."},
+    "internal_flow": {"type": "boolean", "default": false},
+    "initial_rest": {"type": "boolean", "default": false},
+    "min_tau": {"type": ["number", "null"], "description": "Optional lower bound on lattice relaxation time tau."},
+    "omega_max": {"type": ["number", "null"], "description": "Optional upper bound on collision relaxation rate omega."},
+    "trt": {"type": "boolean", "default": false, "description": "3D LBM only; implemented by the GPU solver."},
+    "disable_les": {"type": "boolean", "default": false},
+    "quarter_symmetry": {"type": "boolean", "default": false, "description": "3D LBM only; mirror symmetry on low y and z boundaries."},
+    "thermal": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/thermal_params"}]},
+    "objective": {"type": ["string", "null"]},
+    "deliverables": {"type": "array", "items": {"type": "string"}},
+    "checks": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/check_overrides"}]},
+    "allow_outside_envelope": {"type": "boolean", "default": false}
+  },
+  "$defs": {
+    "point2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": {"x": {"type": "number"}, "y": {"type": "number"}}
+    },
+    "point3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "z"],
+      "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}}
+    },
+    "mesh_file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "format"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "format": {"type": "string", "enum": ["Stl", "Step", "Svg", "Dxf"]},
+        "invert_mask": {"type": "boolean", "default": false},
+        "scale": {"type": ["number", "null"]},
+        "rotate_z_to_x": {"type": "boolean", "default": false},
+        "offset": {
+          "oneOf": [
+            {"type": "null"},
+            {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}}
+          ]
+        }
+      }
+    },
+    "geometry_kind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Circle"],
+          "properties": {"Circle": {"type": "object", "additionalProperties": false, "required": ["center", "radius"], "properties": {"center": {"$ref": "#/$defs/point2"}, "radius": {"type": "number", "exclusiveMinimum": 0}}}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Rectangle"],
+          "properties": {"Rectangle": {"type": "object", "additionalProperties": false, "required": ["origin", "width", "height"], "properties": {"origin": {"$ref": "#/$defs/point2"}, "width": {"type": "number", "exclusiveMinimum": 0}, "height": {"type": "number", "exclusiveMinimum": 0}}}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Polygon"],
+          "properties": {"Polygon": {"type": "object", "additionalProperties": false, "required": ["points"], "properties": {"points": {"type": "array", "minItems": 3, "items": {"$ref": "#/$defs/point2"}}}}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["NacaAirfoil"],
+          "properties": {"NacaAirfoil": {"type": "object", "additionalProperties": false, "required": ["digits", "chord", "aoa_deg", "center"], "properties": {"digits": {"type": "string", "pattern": "^[0-9]{4}$"}, "chord": {"type": "number", "exclusiveMinimum": 0}, "aoa_deg": {"type": "number"}, "center": {"$ref": "#/$defs/point2"}}}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["MeshFile"],
+          "properties": {"MeshFile": {"$ref": "#/$defs/mesh_file"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Sphere"],
+          "properties": {"Sphere": {"type": "object", "additionalProperties": false, "required": ["center", "radius"], "properties": {"center": {"$ref": "#/$defs/point3"}, "radius": {"type": "number", "exclusiveMinimum": 0}}}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Box3D"],
+          "properties": {"Box3D": {"type": "object", "additionalProperties": false, "required": ["min", "max"], "properties": {"min": {"$ref": "#/$defs/point3"}, "max": {"$ref": "#/$defs/point3"}}}}
+        }
+      ]
+    },
+    "geometry_entity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "visible", "kind"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "name": {"type": "string"},
+        "visible": {"type": "boolean"},
+        "kind": {"$ref": "#/$defs/geometry_kind"}
+      }
+    },
+    "boundary_kind": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["VelocityInlet"], "properties": {"VelocityInlet": {"type": "object", "additionalProperties": false, "required": ["velocity"], "properties": {"velocity": {"$ref": "#/$defs/vec3"}}}}},
+        {"type": "object", "additionalProperties": false, "required": ["PressureOutlet"], "properties": {"PressureOutlet": {"type": "object", "additionalProperties": false, "required": ["p_gauge"], "properties": {"p_gauge": {"type": "number"}}}}},
+        {"type": "object", "additionalProperties": false, "required": ["NoSlipWall"], "properties": {"NoSlipWall": {"const": null}}},
+        {"type": "object", "additionalProperties": false, "required": ["SlipWall"], "properties": {"SlipWall": {"const": null}}},
+        {"type": "object", "additionalProperties": false, "required": ["Symmetry"], "properties": {"Symmetry": {"const": null}}},
+        {"type": "object", "additionalProperties": false, "required": ["MovingWall"], "properties": {"MovingWall": {"type": "object", "additionalProperties": false, "required": ["velocity"], "properties": {"velocity": {"$ref": "#/$defs/vec3"}}}}},
+        {"type": "object", "additionalProperties": false, "required": ["HeatFlux"], "properties": {"HeatFlux": {"type": "object", "additionalProperties": false, "required": ["q_w_m2"], "properties": {"q_w_m2": {"type": "number"}}}}}
+      ]
+    },
+    "vec3": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+    "boundary_condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "target_patch", "kind"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "name": {"type": "string"},
+        "target_patch": {"type": "string", "minLength": 1, "description": "Declared patch name: west, east, north or top for moving walls, or a geometry id. Unsupported targets are rejected by validate."},
+        "kind": {"$ref": "#/$defs/boundary_kind"}
+      }
+    },
+    "thermal_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ambient_temp", "wall_temp", "beta", "gravity", "prandtl", "delta_t_ref", "u_phys"],
+      "properties": {
+        "ambient_temp": {"type": "number"},
+        "wall_temp": {"type": "number"},
+        "beta": {"type": "number"},
+        "gravity": {"$ref": "#/$defs/vec3"},
+        "prandtl": {"type": "number", "exclusiveMinimum": 0},
+        "delta_t_ref": {"type": "number", "exclusiveMinimum": 0},
+        "u_phys": {"type": "number", "exclusiveMinimum": 0},
+        "axisymmetric": {"type": "boolean", "default": false},
+        "open_boundaries": {"type": "boolean", "default": false},
+        "inlet_temp": {"type": ["number", "null"]},
+        "wall_bc": {"type": ["string", "null"], "enum": ["fixed", "adiabatic", null]},
+        "flow_open_sides": {"type": ["boolean", "null"]},
+        "cap_solid_radius_m": {"type": ["number", "null"]}
+      }
+    },
+    "check_overrides": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "residual_tol": {"type": ["number", "null"]},
+        "mass_drift_tol": {"type": ["number", "null"]},
+        "force_drift_tol": {"type": ["number", "null"]},
+        "force_window_fraction": {"type": ["number", "null"]},
+        "oscillatory_amplitude_ratio": {"type": ["number", "null"]},
+        "min_force_samples": {"type": ["integer", "null"], "minimum": 1}
+      }
+    }
+  }
+}

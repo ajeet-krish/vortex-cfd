@@ -28,28 +28,18 @@ impl SolverBackend {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WallTreatment {
+    #[default]
     FreeSlip,
     NoSlip,
 }
 
-impl Default for WallTreatment {
-    fn default() -> Self {
-        WallTreatment::FreeSlip
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum InletProfile {
+    #[default]
     Uniform,
     Parabolic,
-}
-
-impl Default for InletProfile {
-    fn default() -> Self {
-        InletProfile::Uniform
-    }
 }
 
 /// Sanitize an identifier so it can be used as a single path segment.
@@ -159,6 +149,7 @@ pub struct CheckOverrides {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaseDocument {
     pub id: String,
     pub name: String,
@@ -475,9 +466,9 @@ impl CaseDocument {
                 },
                 BoundaryCondition {
                     id: "bc-walls".to_string(),
-                    name: "Top/Bottom Slip".to_string(),
+                    name: "Top/Bottom No-Slip".to_string(),
                     target_patch: "north_south".to_string(),
-                    kind: BoundaryKind::SlipWall,
+                    kind: BoundaryKind::NoSlipWall,
                 },
             ],
             wall_treatment: WallTreatment::NoSlip,
@@ -561,9 +552,9 @@ impl CaseDocument {
                 },
                 BoundaryCondition {
                     id: "bc-walls".to_string(),
-                    name: "Top/Bottom Slip".to_string(),
+                    name: "Top/Bottom No-Slip".to_string(),
                     target_patch: "north_south".to_string(),
-                    kind: BoundaryKind::SlipWall,
+                    kind: BoundaryKind::NoSlipWall,
                 },
             ],
             wall_treatment: WallTreatment::NoSlip,

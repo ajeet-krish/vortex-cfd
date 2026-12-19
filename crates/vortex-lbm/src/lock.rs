@@ -22,6 +22,8 @@ pub enum LockError {
     },
     /// Opening or manipulating the lock file failed.
     Io(String),
+    /// Waiting for the lock was cancelled or exceeded its deadline.
+    Cancelled,
 }
 
 impl std::fmt::Display for LockError {
@@ -40,6 +42,7 @@ impl std::fmt::Display for LockError {
                 ),
             },
             LockError::Io(msg) => write!(f, "GPU lock error: {msg}"),
+            LockError::Cancelled => write!(f, "cancelled while waiting for the GPU lock"),
         }
     }
 }
@@ -126,10 +129,29 @@ impl GpuLock {
 
     /// Block until the lock is free, then acquire it.
     pub fn acquire_wait(path: &Path) -> Result<Self, LockError> {
+        static NEVER_CANCELLED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        Self::acquire_wait_until(path, &NEVER_CANCELLED, None)
+    }
+
+    /// Block until the lock is free, the cancel flag is set, or the deadline
+    /// passes. Polling instead of a blocking flock keeps cancels responsive.
+    pub fn acquire_wait_until(
+        path: &Path,
+        cancel: &std::sync::atomic::AtomicBool,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Self, LockError> {
+        use std::sync::atomic::Ordering;
         let mut file = Self::open(path)?;
-        // Poll instead of a blocking flock so a lock holder that dies, or a
-        // cancelled waiter, cannot wedge the call forever.
         loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(LockError::Cancelled);
+            }
+            if let Some(limit) = deadline {
+                if std::time::Instant::now() >= limit {
+                    return Err(LockError::Cancelled);
+                }
+            }
             match file.try_lock() {
                 Ok(()) => {
                     Self::record_pid(&mut file)?;
@@ -207,6 +229,22 @@ mod tests {
         first.release();
         let again = GpuLock::try_acquire(&path).expect("acquire after release");
         again.release();
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn wait_honors_deadline_and_cancel() {
+        use std::sync::atomic::AtomicBool;
+        let path = temp_lock_path("wait");
+        let holder = GpuLock::try_acquire(&path).expect("first acquire");
+        let never = AtomicBool::new(false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(120);
+        let result = GpuLock::acquire_wait_until(&path, &never, Some(deadline));
+        assert_eq!(result.unwrap_err(), LockError::Cancelled);
+        let cancel = AtomicBool::new(true);
+        let result = GpuLock::acquire_wait_until(&path, &cancel, None);
+        assert_eq!(result.unwrap_err(), LockError::Cancelled);
+        holder.release();
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

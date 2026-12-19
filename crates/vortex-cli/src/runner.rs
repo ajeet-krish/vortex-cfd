@@ -32,16 +32,18 @@ use crate::checks::{
 };
 use crate::contract::{
     atomic_write, compact_json, is_safe_run_id, new_run_id, now_unix, ApprovalRecord, CliError,
-    Conventions, DeliverableStatus, Diagnostic, EnvelopeReport, HistoryRow, Manifest, PlotArtifact,
-    Provenance, ResultDocument, VerificationReport, EXIT_CANCELLED, EXIT_DIVERGED, EXIT_OK,
+    Conventions, Diagnostic, HistoryRow, Manifest, Provenance, ResultDocument, EXIT_CANCELLED,
+    EXIT_DIVERGED, EXIT_OK,
 };
 use crate::job::{apply_job_budget, load_input, resolved_job, validate_input, Input};
-use crate::resources::{current_rss_bytes, probe_system, process_alive, SystemResources};
+use crate::resources::{peak_rss_bytes, probe_system, process_alive, SystemResources};
 use crate::{
     format_surface_vtk_3d, format_vtk_structured_points, format_vtk_structured_points_3d,
     write_f32_bin, write_snapshot_3d_bin, write_temperature_3d_bin, write_thermal_2d_bin, RunArgs,
     RunMeta,
 };
+
+type AvgAcc = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SolverKind {
@@ -119,9 +121,18 @@ pub fn resolve_budget(input: &Input, flags: &crate::BudgetFlags) -> Result<RunBu
 }
 
 /// Estimate peak memory for the solver this input and policy select.
-pub fn estimate_for_input(input: &Input, kind: SolverKind, budget: &RunBudget) -> ResourceEstimate {
+///
+/// When time averaging is requested for 3D LBM, the runner keeps six scalar
+/// accumulators of f32 per cell (24 bytes per node); include them so admission
+/// covers the real peak instead of the solver-only footprint.
+pub fn estimate_for_input(
+    input: &Input,
+    kind: SolverKind,
+    budget: &RunBudget,
+    avg_from: u32,
+) -> ResourceEstimate {
     let g = &input.case.grid;
-    match kind {
+    let mut est = match kind {
         SolverKind::Lbm => estimate_case_resources(&input.case, budget.backend),
         SolverKind::Compressible => estimate_resources(
             g.nx,
@@ -139,7 +150,43 @@ pub fn estimate_for_input(input: &Input, kind: SolverKind, budget: &RunBudget) -
             };
             estimate_resources(g.nx, g.ny, 1, Dimension::D2, true, backend)
         }
+    };
+    if avg_from > 0 && kind == SolverKind::Lbm && input.case.dimension == Dimension::D3 {
+        const AVERAGING_BYTES_PER_NODE: u64 = 6 * 4;
+        let extra = g.total_cells().saturating_mul(AVERAGING_BYTES_PER_NODE);
+        est.estimated_bytes = est.estimated_bytes.saturating_add(extra);
+        est.bytes_per_node = est.bytes_per_node.saturating_add(AVERAGING_BYTES_PER_NODE);
     }
+    est
+}
+
+/// Reject solver/backend combinations that would otherwise be silently
+/// ignored by the selected backend.
+pub fn validate_backend_capabilities(
+    input: &Input,
+    kind: SolverKind,
+    budget: &RunBudget,
+) -> Result<(), CliError> {
+    let case = &input.case;
+    if kind == SolverKind::Lbm && case.dimension == Dimension::D3 {
+        if case.trt && budget.backend == RunBackend::Cpu {
+            return Err(CliError::invalid_with(
+                "trt_requires_gpu",
+                "case.trt requires the 3D GPU LBM solver; the CPU 3D solver does not implement TRT",
+                Some("case.trt"),
+                Some("use backend gpu or auto, or set trt to false".to_string()),
+            ));
+        }
+        if case.thermal.is_some() && budget.backend == RunBackend::Cpu {
+            return Err(CliError::invalid_with(
+                "thermal_3d_requires_gpu",
+                "3D thermal requires the GPU LBM backend; the CPU 3D solver does not implement thermal",
+                Some("case.thermal"),
+                Some("use backend gpu or auto, or remove case.thermal".to_string()),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a run whose estimated peak exceeds the memory cap, with a hint that
@@ -448,7 +495,9 @@ fn exec_compressible_3d(
         "Compressible FVM Euler HLLC/MUSCL (Mach={:.2}, gamma={:.3})",
         case.fluid.mach, case.fluid.gamma
     );
-    conventions.notes.push("mass is integrated conservative density".to_string());
+    conventions
+        .notes
+        .push("mass is integrated conservative density".to_string());
     let mut history = vec![HistoryRow {
         step: 0,
         residual: 0.0,
@@ -548,6 +597,7 @@ fn exec_compressible_3d(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_lbm_3d(
     case: &CaseDocument,
     steps: u32,
@@ -561,6 +611,24 @@ fn exec_lbm_3d(
     let mut engine = LbmEngine3D::from_case_with_budget(case, prefer_gpu, budget.clone());
     engine.set_progress(logger.progress_callback());
     let backend = engine.backend_label().to_string();
+    if backend.starts_with("CPU") {
+        if case.trt {
+            return Err(CliError::invalid_with(
+                "trt_requires_gpu",
+                "case.trt requires a GPU that accepted the case; the CPU fallback does not implement TRT",
+                Some("case.trt"),
+                Some("remove case.trt, or free the GPU and use --backend gpu".to_string()),
+            ));
+        }
+        if case.thermal.is_some() {
+            return Err(CliError::invalid_with(
+                "thermal_3d_requires_gpu",
+                "3D thermal requires a GPU that accepted the case; the CPU fallback does not implement thermal",
+                Some("case.thermal"),
+                Some("remove case.thermal, or free the GPU and use --backend gpu".to_string()),
+            ));
+        }
+    }
     let mut conventions = crate::checks::base_conventions(case, "lbm");
     {
         let cfg = engine.config();
@@ -592,7 +660,7 @@ fn exec_lbm_3d(
     let mut flux_history: Vec<serde_json::Value> = Vec::new();
     let mut force_history: Vec<serde_json::Value> = Vec::new();
     let mut flux_q_prev: Option<f64> = None;
-    let mut acc: Option<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>)> = None;
+    let mut acc: Option<AvgAcc> = None;
     let mut samples: u64 = 0;
     let mut outputs = Vec::new();
 
@@ -615,8 +683,7 @@ fn exec_lbm_3d(
             "progress step={} max_speed={:.5}",
             last_tel.step, last_tel.max_speed
         ));
-        if case.thermal.is_some() && !last_tel.diverged {
-            let tpar = case.thermal.as_ref().unwrap();
+        if let Some(tpar) = case.thermal.as_ref().filter(|_| !last_tel.diverged) {
             let d_t_ref = (tpar.wall_temp - tpar.ambient_temp).abs();
             let theta_wall = ((tpar.wall_temp - tpar.ambient_temp) / d_t_ref) as f32;
             let dx_m = {
@@ -733,8 +800,9 @@ fn exec_lbm_3d(
     let n_cells = (snap.nx as usize) * (snap.ny as usize) * (snap.nz as usize);
     write_snapshot_3d_bin(&target_dir.join("snapshot_3d.bin"), &snap)?;
     outputs.push("snapshot_3d.bin".to_string());
-    if avg_from > 0 && samples > 0 && acc.is_some() {
-        let (acc_u, acc_v, acc_w, acc_speed, acc_rho, acc_p) = acc.unwrap();
+    if let Some((acc_u, acc_v, acc_w, acc_speed, acc_rho, acc_p)) =
+        acc.filter(|_| avg_from > 0 && samples > 0)
+    {
         let inv = 1.0 / samples as f32;
         let avg = FieldSnapshot3D {
             nx: snap.nx,
@@ -871,7 +939,9 @@ fn exec_thermal_2d(
     conventions.dx_m = Some(cfg.dx_m);
     conventions.time_step = Some(cfg.dt_s);
     conventions.u_ref_lattice = cfg.u_inflow as f64;
-    conventions.notes.push("theta = (T - T_ambient) / delta_t_ref".to_string());
+    conventions
+        .notes
+        .push("theta = (T - T_ambient) / delta_t_ref".to_string());
     let mut outputs = Vec::new();
     let initial_mass = {
         let c = cfg.clone();
@@ -1112,13 +1182,53 @@ fn spawn_detached(args: &RunArgs, run_id: &str, target_dir: &Path) -> Result<i32
     cmd.stdin(process::Stdio::null())
         .stdout(process::Stdio::from(stdout))
         .stderr(process::Stdio::from(stderr));
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| CliError::Other(format!("failed to spawn detached run: {e}")))?;
+    let child_pid = child.id();
+    // Wait briefly for the child to record its manifest (started) or to exit
+    // with an error, so an immediate refusal such as gpu_busy is reported to
+    // the caller instead of a false "started" success. A child that is waiting
+    // for the GPU lock (--wait) may legitimately take longer; report started
+    // once the short probe expires.
+    let manifest = target_dir.join("manifest.json");
+    let probe_until = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout_text = fs::read_to_string(logs.join("stdout.log")).unwrap_or_default();
+                if !status.success() {
+                    if let Ok(payload) =
+                        serde_json::from_str::<crate::contract::ErrorPayload>(stdout_text.trim())
+                    {
+                        return Err(cli_error_from_payload(payload));
+                    }
+                    let stderr_text =
+                        fs::read_to_string(logs.join("stderr.log")).unwrap_or_default();
+                    return Err(CliError::Other(format!(
+                        "detached run failed to start (exit {:?}): {}{}",
+                        status.code(),
+                        stdout_text.trim(),
+                        stderr_text.trim()
+                    )));
+                }
+                break;
+            }
+            Ok(None) => {
+                if manifest.exists() || Instant::now() >= probe_until {
+                    break;
+                }
+            }
+            Err(e) => {
+                return Err(CliError::Other(format!("failed to poll detached run: {e}")));
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
     let payload = serde_json::json!({
         "run_id": run_id,
         "job_id": run_id,
-        "pid": child.id(),
+        "pid": child_pid,
         "status": "started",
         "output_dir": target_dir.display().to_string(),
         "result": target_dir.join("result.json").display().to_string(),
@@ -1126,6 +1236,28 @@ fn spawn_detached(args: &RunArgs, run_id: &str, target_dir: &Path) -> Result<i32
     });
     println!("{}", compact_json(&payload)?);
     Ok(EXIT_OK)
+}
+
+fn cli_error_from_payload(payload: crate::contract::ErrorPayload) -> CliError {
+    let e = payload.error;
+    match e.exit_code {
+        2 => CliError::invalid_with(&e.code, e.message, e.field.as_deref(), e.hint),
+        4 => CliError::Resource {
+            code: e.code,
+            message: e.message,
+            field: e.field,
+            hint: e.hint,
+        },
+        3 => CliError::Diverged {
+            message: e.message,
+            hint: e.hint,
+        },
+        5 => CliError::Cancelled {
+            message: e.message,
+            hint: e.hint,
+        },
+        _ => CliError::Other(e.message),
+    }
 }
 
 /// Entry point for `vortex run`.
@@ -1163,9 +1295,10 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
     let timeout_secs = args.timeout_secs.or(input.timeout_secs);
     let kind = solver_kind(&input);
     let budget = resolve_budget(&input, &args.budget)?;
+    validate_backend_capabilities(&input, kind, &budget)?;
     let system = probe_system();
     let budget_summary = budget.summary(system.physical_cpus, system.available_ram_bytes);
-    let est = estimate_for_input(&input, kind, &budget);
+    let est = estimate_for_input(&input, kind, &budget, avg_from);
     memory_check(&est, &budget, &system)?;
     let allow_outside = input.allow_outside_envelope || args.allow_outside_envelope;
     let mut envelope = resolve_envelope(&input.analysis, &case);
@@ -1189,6 +1322,7 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         args.out_dir.as_deref(),
         &budget,
         allow_outside,
+        args.force,
     );
     let expected_hash = plan_hash(&plan_spec)?;
     match args.approve.as_deref() {
@@ -1206,7 +1340,7 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
             return Err(CliError::resource(
                 "approval_mismatch",
                 format!("approval '{given}' does not match the resolved plan hash {expected_hash}"),
-                Some("the case, steps, budget, backend, analysis, output path or envelope override changed; run `vortex plan` again and approve the new hash".to_string()),
+                Some("the case, steps, budget, backend, analysis, output path, force flag or envelope override changed; run `vortex plan` again and approve the new hash".to_string()),
             ));
         }
         Some(_) => {}
@@ -1241,20 +1375,6 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
     prepare_output_dir(&target_dir, args.force)?;
 
     if args.detach {
-        if gpu_lock_needed(kind, &case, budget.backend) && !args.wait_lock {
-            let lock_path = GpuLock::default_path();
-            match GpuLock::try_acquire(&lock_path) {
-                Ok(lock) => lock.release(),
-                Err(err @ LockError::Busy { .. }) => {
-                    return Err(CliError::resource(
-                        "gpu_busy",
-                        err.to_string(),
-                        Some("rerun with --wait, or wait for the holder to finish".to_string()),
-                    ));
-                }
-                Err(err) => return Err(CliError::Other(err.to_string())),
-            }
-        }
         return spawn_detached(args, &run_id, &target_dir);
     }
 
@@ -1287,11 +1407,53 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         format_bytes(budget_summary.max_memory_bytes)
     ));
 
+    // Install cancellation handlers and the timeout thread before waiting for
+    // the GPU lock, so a queued --wait run still obeys --timeout-secs and
+    // SIGINT while it waits.
+    let timeout_start = Instant::now();
+    let done = Arc::new(AtomicBool::new(false));
+    let timed_out = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    {
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            let flag = budget.cancel.clone();
+            // The handler only stores to an atomic flag, which is
+            // async-signal-safe; no allocation or locks run in signal context.
+            let _ = unsafe {
+                signal_hook_registry::register(signal, move || {
+                    flag.store(true, Ordering::Relaxed);
+                })
+            };
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Portable fallback: no OS signal registration in this build.
+    }
+    if let Some(secs) = timeout_secs {
+        let deadline = timeout_start + Duration::from_secs(secs);
+        let cancel = budget.cancel.clone();
+        let done = done.clone();
+        let timed_out = timed_out.clone();
+        thread::spawn(move || {
+            while Instant::now() < deadline {
+                if done.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            if !done.load(Ordering::Relaxed) {
+                timed_out.store(true, Ordering::Relaxed);
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+    let lock_deadline = timeout_secs.map(|secs| timeout_start + Duration::from_secs(secs));
     let _gpu_lock: Option<GpuLock> = if gpu_lock_needed(kind, &case, budget.backend) {
         let lock_path = GpuLock::default_path();
         let lock = if args.wait_lock {
             logger.log(format!("waiting for GPU lock {}", lock_path.display()));
-            GpuLock::acquire_wait(&lock_path)
+            GpuLock::acquire_wait_until(&lock_path, &budget.cancel, lock_deadline)
         } else {
             GpuLock::try_acquire(&lock_path)
         };
@@ -1306,6 +1468,12 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
                     err.to_string(),
                     Some("rerun with --wait, or wait for the holder to finish".to_string()),
                 ));
+            }
+            Err(LockError::Cancelled) => {
+                return Err(CliError::Cancelled {
+                    message: "cancelled or timed out while waiting for the GPU lock".to_string(),
+                    hint: Some("rerun with a larger --timeout-secs or without --wait".to_string()),
+                });
             }
             Err(e) => return Err(CliError::Other(e.to_string())),
         }
@@ -1327,45 +1495,6 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         .map_err(|e| CliError::Other(format!("failed to serialize job.json: {e}")))?;
     let job_file = target_dir.join("job.json");
     atomic_write(&job_file, format!("{resolved_text}\n").as_bytes())?;
-
-    // Signal handlers: SIGINT and SIGTERM set the shared cancel flag.
-    #[cfg(unix)]
-    {
-        for signal in [libc::SIGINT, libc::SIGTERM] {
-            let flag = budget.cancel.clone();
-            // The handler only stores to an atomic flag, which is
-            // async-signal-safe; no allocation or locks run in signal context.
-            let _ = unsafe {
-                signal_hook_registry::register(signal, move || {
-                    flag.store(true, Ordering::Relaxed);
-                })
-            };
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        // Portable fallback: no OS signal registration in this build.
-    }
-    let done = Arc::new(AtomicBool::new(false));
-    let timed_out = Arc::new(AtomicBool::new(false));
-    if let Some(secs) = timeout_secs {
-        let cancel = budget.cancel.clone();
-        let done = done.clone();
-        let timed_out = timed_out.clone();
-        thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(secs);
-            while Instant::now() < deadline {
-                if done.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            if !done.load(Ordering::Relaxed) {
-                timed_out.store(true, Ordering::Relaxed);
-                cancel.store(true, Ordering::Relaxed);
-            }
-        });
-    }
 
     let threads = budget_summary.effective_threads;
     let pool = build_cpu_pool(threads).map_err(CliError::Other)?;
@@ -1448,10 +1577,8 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         }
     }
     let policy = crate::checks::resolve_policy(&case, input.checks.as_ref(), &input.analysis);
-    let peak_rss = current_rss_bytes();
+    let peak_rss = peak_rss_bytes();
     let (verification, mut diagnostics) = evaluate_verification(&VerificationInputs {
-        analysis: &input.analysis,
-        case: &case,
         steps_requested: steps,
         steps_completed: outcome.steps_completed,
         diverged: outcome.diverged,
@@ -1467,7 +1594,10 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         diagnostics.push(Diagnostic {
             code: "outside_envelope_override".to_string(),
             severity: "warning".to_string(),
-            message: format!("run executed outside the declared validated envelope with recorded override: {}", envelope.reason),
+            message: format!(
+                "run executed outside the declared validated envelope with recorded override: {}",
+                envelope.reason
+            ),
             evidence: Vec::new(),
             suggested_actions: vec![crate::contract::SuggestedAction {
                 action: "treat the result as outside the validated envelope".to_string(),
@@ -1490,9 +1620,19 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         });
     }
     let mut conventions = outcome.conventions.clone();
-    conventions.notes.push(format!("verification criterion: {}", verification.criterion));
+    conventions.notes.push(format!(
+        "boundary mapping: {}",
+        crate::job::boundary_mapping_summary(&case)
+    ));
+    conventions.notes.push(format!(
+        "verification criterion: {}",
+        verification.criterion
+    ));
     if let Some(win) = verification.averaging_window {
-        conventions.notes.push(format!("force averaging window: steps {} to {}", win[0], win[1]));
+        conventions.notes.push(format!(
+            "force averaging window: steps {} to {}",
+            win[0], win[1]
+        ));
     }
     let deliverables = evaluate_deliverables(
         &input.deliverables,
@@ -1521,7 +1661,9 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         unthrottled: budget.unthrottled,
         budget: budget_summary.clone(),
         history_file: "history.jsonl".to_string(),
-        determinism: "pacing inserts idle time only; snapshots are byte-identical across duty cycles".to_string(),
+        determinism:
+            "pacing inserts idle time only; snapshots are byte-identical across duty cycles"
+                .to_string(),
         envelope: envelope.clone(),
     };
     let execution_outcome = match status {
@@ -1593,9 +1735,21 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
     ));
 
     if args.json {
-        let sat = doc.deliverables.iter().filter(|d| d.status == "satisfied").count();
-        let not_sat = doc.deliverables.iter().filter(|d| d.status == "not_satisfied").count();
-        let blocked = doc.deliverables.iter().filter(|d| d.status == "blocked").count();
+        let sat = doc
+            .deliverables
+            .iter()
+            .filter(|d| d.status == "satisfied")
+            .count();
+        let not_sat = doc
+            .deliverables
+            .iter()
+            .filter(|d| d.status == "not_satisfied")
+            .count();
+        let blocked = doc
+            .deliverables
+            .iter()
+            .filter(|d| d.status == "blocked")
+            .count();
         let stdout_summary = serde_json::json!({
             "job_id": doc.summary.job_id,
             "case_id": doc.summary.case_id,

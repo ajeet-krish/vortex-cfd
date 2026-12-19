@@ -72,7 +72,7 @@ With `--json`, failures print one object on stdout and the same exit code:
 
 ```bash
 vortex plan cases/3d_sphere_re100.json --json
-vortex plan cases/3d_gt_wing_v4_high_load_gurney_yaw5_refined.json --json  # exit 4
+vortex plan cases/3d_sphere_re100.json --json --backend cpu --max-mem 12M  # exit 4 over_budget
 vortex plan job.json --json --backend cpu --max-mem 1G
 ```
 
@@ -88,12 +88,20 @@ optional `benchmark` reference. Verdicts: `fits` (exit 0), `over_budget`
 
 `run` requires `--approve <plan_hash>`. The hash covers the resolved case,
 analysis, steps, avg_from, timeout, output path (when `--out` is passed),
-budget/backend and envelope override. Missing approval returns exit 4
-`approval_required`; any change returns exit 4 `approval_mismatch`. Approval
-does not grant delete, overwrite, unthrottled or export rights silently: those
-remain explicit flags (`--force`, `clean --yes`, `--unthrottled` are part of the
-approved plan). `batch.json` carries an `approvals` list of per-job plan hashes;
-unapproved jobs are skipped and named in the summary.
+budget/backend, envelope override and the destructive `--force` flag. An
+overwrite plan is therefore approved with `vortex plan <input> --force --json`;
+approving a fresh plan and later adding `--force` returns exit 4
+`approval_mismatch`. Missing approval returns exit 4 `approval_required`; any
+change returns exit 4 `approval_mismatch`. `clean --yes` and `--unthrottled`
+also remain explicit flags in the approved plan.
+
+`batch.json` carries an `approvals` list of per-job plan hashes. The batch id
+and per-job output directories are deterministic from the manifest (excluding
+the approvals list) and `--out-root`: run `vortex batch batch.json --plan
+--json` to print the exact `plan_hash` per job, review them, then add them to
+`approvals` and run the same command without `--plan`. Use the same
+`--out-root` and `--force` as in the plan step. Unapproved jobs are skipped and
+named in the summary.
 
 ## Run
 
@@ -206,12 +214,11 @@ message template, evidence fields, suggested action, exit code) and checked by
 `schema/plot-catalog-v1.json`; failure is a non-blocking artifact error.
 Benchmark comparison uses `benchmarks/matrix.json`.
 
-## MCP (optional, P2)
+## MCP (not in scope)
 
-No MCP server is required. A future thin wrapper would expose the same
-commands as tools: `plan` -> `vortex plan <input> --json`, `run` ->
-`vortex run <input> --approve <hash> --json`, `status` -> `vortex status
-<run_id> --json`, `result` -> `vortex result <run_id> --json`.
+No MCP server is planned. The agent interface is the CLI plus
+`skills/vortex-cfd/SKILL.md`; every capability, error and artifact is reachable
+through the commands above without a protocol layer.
 
 ## Clean old runs
 

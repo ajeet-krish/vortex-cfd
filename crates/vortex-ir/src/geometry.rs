@@ -124,10 +124,7 @@ pub fn generate_naca4_points(digits: &str, chord: f64, n_points: usize) -> Vec<P
         let xc = 0.5 * (1.0 - beta.cos());
         let yt = 5.0
             * t
-            * (0.2969 * xc.sqrt()
-                - 0.1260 * xc
-                - 0.3516 * xc * xc
-                + 0.2843 * xc * xc * xc
+            * (0.2969 * xc.sqrt() - 0.1260 * xc - 0.3516 * xc * xc + 0.2843 * xc * xc * xc
                 - 0.1015 * xc * xc * xc * xc);
 
         let (yc, dyc_dx) = if m > 0.0 && p > 0.0 && p < 1.0 {

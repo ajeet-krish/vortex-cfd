@@ -79,6 +79,31 @@ pub fn probe_system() -> SystemResources {
     }
 }
 
+/// Peak resident set size of this process in bytes, if available.
+///
+/// On macOS `ru_maxrss` is reported in bytes; on Linux it is reported in
+/// kilobytes. This is a true process peak, unlike reading current RSS after
+/// the solver has been dropped.
+pub fn peak_rss_bytes() -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+        if rc == 0 && usage.ru_maxrss > 0 {
+            let raw = usage.ru_maxrss as u64;
+            #[cfg(target_os = "macos")]
+            {
+                return Some(raw);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                return Some(raw.saturating_mul(1024));
+            }
+        }
+    }
+    current_rss_bytes()
+}
+
 /// Current resident set size of this process in bytes, if `ps` works.
 pub fn current_rss_bytes() -> Option<u64> {
     let pid = std::process::id().to_string();

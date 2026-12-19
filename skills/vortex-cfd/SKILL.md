@@ -22,8 +22,8 @@ vortex info --json           # RAM, CPU, GPU adapter, default budget
 ```bash
 vortex inspect job.json --json     # counts only
 vortex validate job.json --json    # {valid, errors[{code,message,field,hint}]}
-vortex plan job.json --json        # {verdict: fits|over_budget|unsupported, hint, suggested_grid}
-vortex run job.json --json         # result.json object; artifacts in runs/<run_id>/
+vortex plan job.json --json        # {verdict, plan_hash, hint, suggested_grid}
+vortex run job.json --approve <plan_hash> --json  # approved run; artifacts in runs/<run_id>/
 vortex result <run_id> --json      # bounded summary
 ```
 
