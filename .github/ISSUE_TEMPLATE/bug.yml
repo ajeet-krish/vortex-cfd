@@ -1,0 +1,24 @@
+name: Bug report
+description: Report incorrect behavior, a crash, or a bad result verdict
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and job.json
+      description: Exact command, exit code and relevant job/case fields. Remove secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and observed behavior
+      description: Include result.json verification verdict, diagnostics and logs/solver.log excerpt.
+    validations:
+      required: true

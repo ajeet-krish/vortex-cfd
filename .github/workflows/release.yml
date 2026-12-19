@@ -1,0 +1,36 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build vortex CLI (${{ matrix.os }})
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build release CLI
+        run: cargo build --release -p vortex-cli --target ${{ matrix.target }}
+      - name: Package binary
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/vortex dist/vortex-${{ matrix.target }}
+          tar -C dist -czf vortex-${{ matrix.target }}.tar.gz vortex-${{ matrix.target }}
+      - name: Upload artifacts to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: vortex-${{ matrix.target }}.tar.gz

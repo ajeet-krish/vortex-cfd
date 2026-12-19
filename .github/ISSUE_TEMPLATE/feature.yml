@@ -1,0 +1,18 @@
+name: Feature or case request
+description: Propose a feature, benchmark case or solver capability
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do with vortex-cfd?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Physics regime, inputs, outputs and how a result would be judged trustworthy.
+    validations:
+      required: true
