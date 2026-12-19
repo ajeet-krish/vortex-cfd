@@ -344,7 +344,7 @@ impl LbmConfig3D {
             u_inflow,
             tau,
             use_les,
-            cs_smagorinsky: 0.14,
+            cs_smagorinsky: if case.internal_flow { 0.25 } else { 0.14 },
             mode,
             solid_mask,
             bouzidi_q,

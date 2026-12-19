@@ -425,6 +425,11 @@ pub fn compute_bouzidi_q(
             }
         }
     }
+    // Direction 0 is unused by wall fractions; use it as the per-cell
+    // filtered wall-mass storage slot for mass-conserving wall exchange.
+    for x in q_arr[..n_cells].iter_mut() {
+        *x = 0.0;
+    }
 
     q_arr
 }

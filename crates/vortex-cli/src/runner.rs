@@ -670,7 +670,7 @@ fn exec_lbm_3d(
         if budget.cancel.load(Ordering::Relaxed) {
             break;
         }
-        let batch = remaining.min(50);
+        let batch = remaining.min(20);
         last_tel = pool.install(|| engine.step(batch));
         remaining -= batch;
         history.push(HistoryRow {

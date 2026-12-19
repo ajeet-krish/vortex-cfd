@@ -18,7 +18,7 @@ struct Params3D {
 @group(0) @binding(2) var<storage, read_write> f_out: array<f32>;
 @group(0) @binding(3) var<storage, read> solid: array<u32>;
 @group(0) @binding(4) var<storage, read_write> macro_out: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read> bouzidi_q: array<f32>;
+@group(0) @binding(5) var<storage, read_write> bouzidi_q: array<f32>;
 
 fn cx3(i: u32) -> i32 {
     switch i {
@@ -140,6 +140,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     var pop: array<f32, 19>;
+    var wall_mass_defect: f32 = 0.0;
     for (var i = 0u; i < 19u; i = i + 1u) {
         let sx = i32(x) - cx3(i);
         let sy = i32(y) - cy3(i);
@@ -272,6 +273,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     } else {
                         pop[i] = f_in[opp3(i) * n_cells + idx];
                     }
+                    // Interpolated Bouzidi wall closure does not conserve mass
+                    // link-wise. Accumulate the defect against the outgoing
+                    // population so it can be returned to the fluid cell below.
+                    wall_mass_defect = wall_mass_defect + (pop[i] - f_in[opp3(i) * n_cells + idx]);
                 } else {
                     pop[i] = f_in[i * n_cells + sidx];
                 }
@@ -293,6 +298,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     ux = ux * inv_r;
     uy = uy * inv_r;
     uz = uz * inv_r;
+    if wall_mass_defect != 0.0 || (bouzidi_q[idx] > 0.0 && params.internal_flow != 0u) {
+        // Filtered wall-mass storage: keep the link-wise mass defect in slot 0
+        // of bouzidi_q (unused by wall fractions, which start at direction 1)
+        // and release it to the fluid cell at 10 percent per step. This makes
+        // the wall exchange globally mass-conservative without an abrupt
+        // local pressure kick, and preserves the zero-velocity correction.
+        let store_prev = max(bouzidi_q[idx], 0.0);
+        let release = 0.1 * store_prev;
+        bouzidi_q[idx] = store_prev - wall_mass_defect - release;
+        if release != 0.0 && r > 1e-6 {
+            let scale = max(0.05, (r + release) / r);
+            for (var i = 0u; i < 19u; i = i + 1u) {
+                pop[i] = pop[i] * scale;
+            }
+            r = r * scale;
+        }
+    }
     macro_out[idx] = vec4<f32>(ux, uy, uz, r);
 
     var pxx = 0.0;
@@ -331,7 +353,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             )
         );
     }
-    let omega = clamp(1.0 / tau_eff, 0.05, params.omega_max);
+    let omega_cap = select(
+        params.omega_max,
+        min(params.omega_max, 1.5),
+        params.internal_flow != 0u && (ux * ux + uy * uy + uz * uz) > 0.04,
+    );
+    let omega = clamp(1.0 / tau_eff, 0.05, omega_cap);
     let one_minus_omega = 1.0 - omega;
 
     if params.trt != 0u {
