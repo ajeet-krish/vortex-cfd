@@ -26,8 +26,8 @@ use vortex_lbm::{
 };
 
 use contract::{
-    compact_json, is_safe_run_id, CliError, EnvelopeReport, Manifest, ResultDocument, EXIT_ERROR,
-    EXIT_INVALID_INPUT, EXIT_OK, EXIT_RESOURCE,
+    atomic_write, compact_json, is_safe_run_id, json_output, CliError, EnvelopeReport, Manifest,
+    ResultDocument, EXIT_ERROR, EXIT_INVALID_INPUT, EXIT_OK, EXIT_RESOURCE,
 };
 use job::{inspect_input, load_batch, load_input, validate_input, BatchManifest, Input, JobBudget};
 use resources::{probe_system, process_alive, SystemResources};
@@ -169,11 +169,40 @@ enum Command {
         yes: bool,
         json: bool,
     },
+    Check {
+        input: PathBuf,
+        json: bool,
+    },
+    Show {
+        target: String,
+        json: bool,
+        detail: String,
+    },
+    Report {
+        target: String,
+        out: Option<PathBuf>,
+        json: bool,
+    },
+    GeometryCheck {
+        mesh: PathBuf,
+        json: bool,
+    },
+    Bench {
+        json: bool,
+    },
+    HelpTopic {
+        command: String,
+        json: bool,
+    },
+    Resume {
+        target: String,
+        json: bool,
+    },
 }
 
 impl Command {
     fn json_requested(&self) -> bool {
-        match self {
+        let explicit = match self {
             Command::Validate { json, .. }
             | Command::Info { json }
             | Command::Capabilities { json }
@@ -182,11 +211,19 @@ impl Command {
             | Command::Status { json, .. }
             | Command::Benchmark { json, .. }
             | Command::Batch { json, .. }
-            | Command::Clean { json, .. } => *json,
+            | Command::Clean { json, .. }
+            | Command::Check { json, .. }
+            | Command::Show { json, .. }
+            | Command::Report { json, .. }
+            | Command::GeometryCheck { json, .. }
+            | Command::Bench { json }
+            | Command::HelpTopic { json, .. }
+            | Command::Resume { json, .. } => *json,
             Command::Run(args) => args.json,
             Command::Plan(args) => args.json,
             _ => false,
-        }
+        };
+        json_output(explicit)
     }
 }
 
@@ -213,17 +250,23 @@ struct RunMeta {
 
 fn print_help() {
     println!(
-        "vortex 3.0.0-alpha.1 - AK-Vortex CFD solver CLI
+        "vortex 3.0.0-alpha.1 - AK-Vortex CFD solver CLI (contract v2)
 
-AGENT WORKFLOW (control commands accept --json and stay under 2 KB on stdout):
+AGENT WORKFLOW (JSON is the default when stdout is not a TTY; outputs stay under 2 KB):
   vortex capabilities              list commands, schemas and exit codes
-  vortex inspect <input>           counts, ranges and names only
-  vortex validate <input>          schema and reference checks
-  vortex plan <input>              memory, budget and verdict before compute
-  vortex run <job.json>            one job, artifacts in runs/<run_id>/
-  vortex result <run_id|path>      bounded summary from result.json
-  vortex batch <batch.json>        sequential jobs, JSONL events, final summary
+  vortex doctor [--json]           host RAM, CPU and GPU adapter
+  vortex check <input>             counts, validation errors and next command
+  vortex plan <input>              memory, budget, assumptions and verdict before compute
+  vortex run <job> --approve H     one approved job; artifacts in runs/<run_id>/
+  vortex show <run> [--detail X]   compact run query: compact|checks|full|history|artifacts
+  vortex sweep <sweep.json> [--plan]  sequential jobs with one approvals list
+  vortex report <run> [--out F]    deterministic Markdown report
+  vortex geometry check <m.stl>    STL intake report
+  vortex bench [--json]            small CPU throughput and memory check
+  vortex help <command> [--json]   machine-readable flags, examples and output
+  vortex resume <run>              refuses: resume is unsupported in this release
   vortex clean --keep N --yes      remove old runs (dry run without --yes)
+  vortex new <preset> <out.json>   write a case preset
 
 INPUT:
   job.json   one reviewable job: schema_version, id, case, steps, budget
@@ -237,17 +280,12 @@ RUN FLAGS:
 EXIT CODES:
   0 ok, 1 error, 2 invalid input, 3 diverged, 4 resource refused, 5 cancelled
 
-OTHER COMMANDS:
-  vortex info [--json]             host RAM, CPU and GPU adapter
-  vortex init-case <preset> <out.json>
-  vortex validate                  benchmark smoke suite when no input is given
-  vortex vv-3d [--cpu|--gpu] [--out <dir>]
-  vortex sod-tube [--out <dir>]
-  vortex steady <config.json>
-  vortex cht <config.json> [--out <dir>]
-  vortex thermal <case.json> [--steps N] [--cpu|--gpu] [--out <dir>]
+DEPRECATED ALIASES (still accepted; use v2 commands):
+  info inspect validate status verify result benchmark batch init-case
+EXPERIMENTAL LEGACY MODE (hidden from discovery):
+  thermal steady cht vv-3d sod-tube
 
-PRESETS (for init-case):
+PRESETS (for new):
   cavity, cylinder, step, orifice, nozzle, cavity3d, sphere3d"
     );
 }
@@ -391,6 +429,7 @@ fn parse_byte_size(value: &str) -> Result<u64, String> {
     Ok((amount * multiplier as f64) as u64)
 }
 
+#[allow(clippy::while_let_on_iterator)]
 fn parse_args<I>(args: I) -> Result<Command, String>
 where
     I: IntoIterator<Item = String>,
@@ -402,7 +441,24 @@ where
     };
 
     match sub.as_str() {
-        "-h" | "--help" | "help" => Ok(Command::Help),
+        "-h" | "--help" => Ok(Command::Help),
+        "help" => {
+            let mut command: Option<String> = None;
+            let mut json = false;
+            for arg in iter {
+                match arg.as_str() {
+                    "--json" => json = true,
+                    other if !other.starts_with('-') && command.is_none() => {
+                        command = Some(other.to_string())
+                    }
+                    other => return Err(format!("unknown argument for help: {other}")),
+                }
+            }
+            match command {
+                Some(command) => Ok(Command::HelpTopic { command, json }),
+                None => Ok(Command::Help),
+            }
+        }
         "validate" => {
             let mut input: Option<PathBuf> = None;
             let mut json = false;
@@ -417,15 +473,31 @@ where
             }
             Ok(Command::Validate { input, json })
         }
-        "info" => {
+        "info" | "doctor" => {
             let mut json = false;
             for flag in iter.by_ref() {
                 match flag.as_str() {
                     "--json" => json = true,
-                    other => return Err(format!("unknown flag for info: {other}")),
+                    other => return Err(format!("unknown flag for doctor: {other}")),
                 }
             }
             Ok(Command::Info { json })
+        }
+        "check" => {
+            let input = iter
+                .next()
+                .ok_or_else(|| "missing <job-or-case.json> for check".to_string())?;
+            let mut json = false;
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--json" => json = true,
+                    other => return Err(format!("unknown flag for check: {other}")),
+                }
+            }
+            Ok(Command::Check {
+                input: PathBuf::from(input),
+                json,
+            })
         }
         "capabilities" => {
             let mut json = false;
@@ -543,6 +615,55 @@ where
                 })
             }
         }
+        "show" => {
+            let target = iter
+                .next()
+                .ok_or_else(|| "missing <run_id|path> for show".to_string())?;
+            let mut json = false;
+            let mut detail = "compact".to_string();
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--json" => json = true,
+                    "--detail" => {
+                        let value = iter.next().ok_or_else(|| {
+                            "--detail requires compact|checks|full|history|artifacts".to_string()
+                        })?;
+                        if !["compact", "checks", "full", "history", "artifacts"]
+                            .contains(&value.as_str())
+                        {
+                            return Err(format!("invalid --detail value: {value}"));
+                        }
+                        detail = value;
+                    }
+                    other => return Err(format!("unknown flag for show: {other}")),
+                }
+            }
+            Ok(Command::Show {
+                target,
+                json,
+                detail,
+            })
+        }
+        "report" => {
+            let target = iter
+                .next()
+                .ok_or_else(|| "missing <run_id|path> for report".to_string())?;
+            let mut json = false;
+            let mut out = None;
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--json" => json = true,
+                    "--out" => {
+                        let value = iter
+                            .next()
+                            .ok_or_else(|| "--out requires a file or directory".to_string())?;
+                        out = Some(PathBuf::from(value));
+                    }
+                    other => return Err(format!("unknown flag for report: {other}")),
+                }
+            }
+            Ok(Command::Report { target, out, json })
+        }
         "result" => {
             let target = iter
                 .next()
@@ -573,10 +694,10 @@ where
                 full,
             })
         }
-        "batch" => {
+        "batch" | "sweep" => {
             let manifest = iter
                 .next()
-                .ok_or_else(|| "missing <batch.json> for batch".to_string())?;
+                .ok_or_else(|| "missing <sweep.json> for sweep".to_string())?;
             let mut json = false;
             let mut out_root = None;
             let mut wait_lock = false;
@@ -605,6 +726,53 @@ where
                 force,
                 plan,
             })
+        }
+        "geometry" => {
+            let sub = iter
+                .next()
+                .ok_or_else(|| "missing geometry subcommand (check)".to_string())?;
+            if sub != "check" {
+                return Err(format!(
+                    "unknown geometry subcommand: {sub} (expected check)"
+                ));
+            }
+            let mesh = iter
+                .next()
+                .ok_or_else(|| "missing <mesh.stl> for geometry check".to_string())?;
+            let mut json = false;
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--json" => json = true,
+                    other => return Err(format!("unknown flag for geometry check: {other}")),
+                }
+            }
+            Ok(Command::GeometryCheck {
+                mesh: PathBuf::from(mesh),
+                json,
+            })
+        }
+        "bench" => {
+            let mut json = false;
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--json" => json = true,
+                    other => return Err(format!("unknown flag for bench: {other}")),
+                }
+            }
+            Ok(Command::Bench { json })
+        }
+        "resume" => {
+            let target = iter
+                .next()
+                .ok_or_else(|| "missing <run_id> for resume".to_string())?;
+            let mut json = false;
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--json" => json = true,
+                    other => return Err(format!("unknown flag for resume: {other}")),
+                }
+            }
+            Ok(Command::Resume { target, json })
         }
         "clean" => {
             let mut dir = None;
@@ -675,13 +843,13 @@ where
             }
             Ok(Command::SodTube { out_dir })
         }
-        "init-case" => {
+        "init-case" | "new" => {
             let preset = iter
                 .next()
-                .ok_or_else(|| "missing <preset> for init-case".to_string())?;
+                .ok_or_else(|| "missing <preset> for new".to_string())?;
             let out_path = iter
                 .next()
-                .ok_or_else(|| "missing <out.json> for init-case".to_string())?;
+                .ok_or_else(|| "missing <out.json> for new".to_string())?;
             if let Some(extra) = iter.next() {
                 return Err(format!("unexpected argument for init-case: {extra}"));
             }
@@ -1103,6 +1271,7 @@ fn load_benchmarks() -> Vec<BenchmarkEntry> {
 
 #[derive(Debug, Serialize)]
 struct PlanReport {
+    schema_version: String,
     verdict: String,
     hint: String,
     plan_hash: String,
@@ -1122,6 +1291,9 @@ struct PlanReport {
     suggested_grid: Option<[u32; 3]>,
     envelope: EnvelopeReport,
     benchmark: Option<BenchmarkEntry>,
+    assumptions: serde_json::Value,
+    warnings: Vec<String>,
+    next: Vec<serde_json::Value>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1160,12 +1332,23 @@ fn plan_report(
         .find(|b| b.case_id == input.case.id);
     let grid = [est.nx, est.ny, est.nz];
     let dimension = if est.dimension == 2 { "2d" } else { "3d" }.to_string();
+    let assumptions = serde_json::json!({
+        "units": "geometry is SI; LBM velocities are lattice units",
+        "reynolds": input.case.fluid.reynolds,
+        "u_inflow": input.case.fluid.u_inflow,
+        "mach": input.case.fluid.mach,
+        "wall_treatment": format!("{:?}", input.case.wall_treatment),
+        "thermal": input.case.thermal.is_some(),
+        "boundary_mapping": crate::job::boundary_mapping_summary(&input.case),
+    });
+    let warning_codes: Vec<String> = validation.warnings.iter().map(|w| w.code.clone()).collect();
     let base = PlanReport {
+        schema_version: "2".to_string(),
         verdict: "fits".to_string(),
         hint: String::new(),
         plan_hash: hash,
         case_id: input.case.id.clone(),
-        analysis: input.analysis.clone(),
+        analysis: effective_analysis(input),
         backend_policy: budget.backend.label().to_string(),
         solver: est.backend.label().to_string(),
         dimension,
@@ -1185,6 +1368,9 @@ fn plan_report(
         suggested_grid: None,
         envelope: envelope.clone(),
         benchmark,
+        assumptions,
+        warnings: warning_codes,
+        next: Vec::new(),
     };
     if !validation.valid {
         let first = &validation.errors[0];
@@ -1274,7 +1460,7 @@ fn cmd_plan(args: &PlanArgs) -> Result<i32, CliError> {
     }
     let avg_from = args.avg_from.or(input.avg_from).unwrap_or(0);
     let timeout_secs = args.timeout_secs.or(input.timeout_secs);
-    let (report, code) = plan_report(
+    let (mut report, code) = plan_report(
         &input,
         steps,
         avg_from,
@@ -1285,7 +1471,58 @@ fn cmd_plan(args: &PlanArgs) -> Result<i32, CliError> {
         args.allow_outside_envelope,
         args.force,
     );
-    if args.json {
+    if code == EXIT_OK {
+        let mut cmd = format!("vortex run {}", args.input.display());
+        cmd.push_str(&format!(" --steps {steps}"));
+        if avg_from > 0 {
+            cmd.push_str(&format!(" --avg-from {avg_from}"));
+        }
+        if let Some(secs) = timeout_secs {
+            cmd.push_str(&format!(" --timeout-secs {secs}"));
+        }
+        if let Some(out) = &args.out_dir {
+            cmd.push_str(&format!(" --out {}", out.display()));
+        }
+        if args.force {
+            cmd.push_str(" --force");
+        }
+        if args.allow_outside_envelope {
+            cmd.push_str(" --allow-outside-envelope");
+        }
+        if let Some(backend) = args.budget.backend {
+            cmd.push_str(&format!(" --backend {}", backend.label()));
+        }
+        if let Some(duty) = args.budget.gpu_duty {
+            cmd.push_str(&format!(" --gpu-duty {duty}"));
+        }
+        if let Some(ms) = args.budget.batch_target_ms {
+            cmd.push_str(&format!(" --batch-target-ms {ms}"));
+        }
+        if let Some(threads) = args.budget.threads {
+            cmd.push_str(&format!(" --threads {threads}"));
+        }
+        if args.budget.unthrottled {
+            cmd.push_str(" --unthrottled");
+        }
+        if let Some(bytes) = args.budget.max_mem_bytes {
+            cmd.push_str(&format!(" --max-mem {bytes}"));
+        }
+        if let Some(fraction) = args.budget.max_mem_fraction {
+            cmd.push_str(&format!(" --max-mem {}%", (fraction * 100.0).round()));
+        }
+        cmd.push_str(&format!(" --approve {} --json", report.plan_hash));
+        report.next = vec![serde_json::json!({
+            "cmd": cmd,
+            "why": "run this exact approved plan"
+        })];
+    } else if code == EXIT_INVALID_INPUT {
+        report.next = vec![serde_json::json!({
+            "cmd": format!("vortex check {} --json", args.input.display()),
+            "why": "fix the validation error and re-run check"
+        })];
+    }
+    let json = json_output(args.json);
+    if json {
         println!("{}", compact_json(&report)?);
     } else {
         println!("verdict: {}", report.verdict);
@@ -1330,11 +1567,17 @@ fn cmd_plan(args: &PlanArgs) -> Result<i32, CliError> {
                 ))
                 .unwrap_or_else(|| "none".to_string())
         );
+        for step in &report.next {
+            if let Some(cmd) = step.get("cmd").and_then(|v| v.as_str()) {
+                println!("next: {cmd}");
+            }
+        }
     }
     Ok(code)
 }
 
 fn cmd_inspect(input_path: &Path, json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
     let input = load_input(input_path)?;
     let steps = input.steps.unwrap_or(1000);
     let report = inspect_input(&input, steps);
@@ -1367,6 +1610,7 @@ fn cmd_inspect(input_path: &Path, json: bool) -> Result<i32, CliError> {
 }
 
 fn cmd_validate_input(input_path: &Path, json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
     let input = load_input(input_path)?;
     let report = validate_input(&input);
     let code = if report.valid {
@@ -1403,9 +1647,354 @@ fn cmd_validate_input(input_path: &Path, json: bool) -> Result<i32, CliError> {
     Ok(code)
 }
 
+fn effective_analysis(input: &Input) -> String {
+    match runner::solver_kind(input) {
+        runner::SolverKind::Thermal => "thermal".to_string(),
+        runner::SolverKind::Compressible => "compressible".to_string(),
+        runner::SolverKind::Lbm => "lbm".to_string(),
+    }
+}
+
+fn cmd_check(input_path: &Path, json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
+    let input = load_input(input_path)?;
+    let report = validate_input(&input);
+    let steps = input.steps.unwrap_or(1000);
+    let inspect = inspect_input(&input, steps);
+    let next = if report.valid {
+        vec![serde_json::json!({
+            "cmd": format!("vortex plan {} --json", input_path.display()),
+            "why": "review the plan and approve the exact plan hash"
+        })]
+    } else {
+        let first = &report.errors[0];
+        let why = first
+            .hint
+            .clone()
+            .unwrap_or_else(|| format!("{}: {}", first.code, first.message));
+        vec![serde_json::json!({
+            "cmd": format!("vortex check {}", input_path.display()),
+            "why": why
+        })]
+    };
+    let payload = serde_json::json!({
+        "schema_version": "2",
+        "valid": report.valid,
+        "kind": inspect.kind,
+        "id": inspect.id,
+        "dimension": inspect.dimension,
+        "backend": inspect.backend,
+        "analysis": effective_analysis(&input),
+        "grid": inspect.grid,
+        "cells": inspect.cells,
+        "steps": inspect.steps,
+        "geometry_count": inspect.geometry_count,
+        "boundary_count": inspect.boundary_count,
+        "thermal": inspect.thermal,
+        "trt": inspect.trt,
+        "errors": report.errors,
+        "warnings": report.warnings,
+        "next": next,
+    });
+    if json {
+        println!("{}", compact_json(&payload)?);
+    } else {
+        println!(
+            "{}: {} ({}) {} {} grid {}x{}x{} cells {} steps {}",
+            inspect.kind,
+            inspect.id,
+            inspect.name,
+            inspect.dimension,
+            inspect.backend,
+            inspect.grid[0],
+            inspect.grid[1],
+            inspect.grid[2],
+            inspect.cells,
+            inspect.steps
+        );
+        println!(
+            "geometry {} boundaries {} thermal {} trt {} analysis {}",
+            inspect.geometry_count,
+            inspect.boundary_count,
+            inspect.thermal,
+            inspect.trt,
+            effective_analysis(&input)
+        );
+        if report.valid {
+            println!("valid: true");
+        } else {
+            println!("valid: false");
+            for e in &report.errors {
+                println!("ERROR {}: {}", e.code, e.message);
+                if let Some(h) = &e.hint {
+                    println!("  hint: {h}");
+                }
+            }
+        }
+        for w in &report.warnings {
+            println!("WARN {}: {}", w.code, w.message);
+        }
+    }
+    Ok(if report.valid {
+        EXIT_OK
+    } else {
+        EXIT_INVALID_INPUT
+    })
+}
+
+fn command_help(name: &str) -> Option<serde_json::Value> {
+    let payload = match name {
+        "capabilities" => serde_json::json!({
+            "usage": "vortex capabilities [--json]",
+            "flags": ["--json"],
+            "examples": ["vortex capabilities --json"],
+            "output": ["schema_version", "commands", "deprecated_commands", "exit_codes", "schemas", "approval"]
+        }),
+        "doctor" => serde_json::json!({
+            "usage": "vortex doctor [--json]",
+            "flags": ["--json"],
+            "examples": ["vortex doctor --json"],
+            "output": ["cli_version", "system", "adapter", "budget_default"]
+        }),
+        "check" => serde_json::json!({
+            "usage": "vortex check <input> [--json]",
+            "flags": ["--json"],
+            "examples": ["vortex check job.json --json"],
+            "output": ["valid", "errors", "warnings", "grid", "cells", "analysis", "next"]
+        }),
+        "plan" => serde_json::json!({
+            "usage": "vortex plan <input> [--force] [--steps N] [--out DIR] [--allow-outside-envelope] [budget flags] [--json]",
+            "flags": ["--force", "--out", "--steps", "--avg-from", "--timeout-secs", "--backend", "--gpu-duty", "--threads", "--unthrottled", "--max-mem", "--allow-outside-envelope", "--json"],
+            "examples": ["vortex plan job.json --json", "vortex plan job.json --out runs/my_run --force --json"],
+            "output": ["verdict", "plan_hash", "grid", "steps", "force", "estimate", "envelope", "assumptions", "warnings", "next"]
+        }),
+        "run" => serde_json::json!({
+            "usage": "vortex run <input> --approve <plan_hash> [--out DIR] [--force] [--detach] [--wait] [--timeout-secs N] [budget flags] [--json]",
+            "flags": ["--approve", "--out", "--force", "--detach", "--wait", "--timeout-secs", "--run-id", "--steps", "--avg-from", "--allow-outside-envelope", "--json"],
+            "examples": ["vortex run job.json --approve <plan_hash> --json"],
+            "output": ["job_id", "status", "execution_outcome", "verification_verdict", "checks_passed", "checks_failed", "first_failed_check", "diagnostics", "artifacts", "next"]
+        }),
+        "show" => serde_json::json!({
+            "usage": "vortex show <run_id|path> [--detail compact|checks|full|history|artifacts] [--json]",
+            "flags": ["--detail", "--json"],
+            "examples": ["vortex show runs/<run_id> --json", "vortex show runs/<run_id> --detail checks --json"],
+            "output": ["phase", "steps_completed", "steps_requested", "verification_verdict", "first_failed_check", "diagnostics", "artifacts", "eta", "next"]
+        }),
+        "sweep" => serde_json::json!({
+            "usage": "vortex sweep <sweep.json> [--plan] [--out-root DIR] [--force] [--wait] [--json]",
+            "flags": ["--plan", "--out-root", "--force", "--wait", "--json"],
+            "examples": ["vortex sweep batch.json --plan --json", "vortex sweep batch.json --json"],
+            "output": ["batch_id", "jobs", "approvals", "ok", "failed", "skipped", "events_file"]
+        }),
+        "report" => serde_json::json!({
+            "usage": "vortex report <run_id|path> [--out FILE_OR_DIR] [--json]",
+            "flags": ["--out", "--json"],
+            "examples": ["vortex report runs/<run_id> --json"],
+            "output": ["run_id", "report_path", "bytes", "verification_verdict", "execution_outcome"]
+        }),
+        "geometry" => serde_json::json!({
+            "usage": "vortex geometry check <mesh.stl> [--json]",
+            "flags": ["--json"],
+            "examples": ["vortex geometry check cad/sphere_d025.stl --json"],
+            "output": ["valid", "format", "bytes", "triangles", "bounds", "watertight_check"]
+        }),
+        "bench" => serde_json::json!({
+            "usage": "vortex bench [--json]",
+            "flags": ["--json"],
+            "examples": ["vortex bench --json"],
+            "output": ["backend", "grid", "cells", "steps", "elapsed_ms", "steps_per_sec", "cell_updates_per_sec", "peak_rss_bytes"]
+        }),
+        "help" => serde_json::json!({
+            "usage": "vortex help <command> [--json]",
+            "flags": ["--json"],
+            "examples": ["vortex help plan --json"],
+            "output": ["usage", "flags", "examples", "output"]
+        }),
+        "resume" => serde_json::json!({
+            "usage": "vortex resume <run_id> [--json]",
+            "flags": ["--json"],
+            "examples": ["vortex resume runs/<run_id> --json"],
+            "output": ["always exits 2 with code resume_unsupported in this release"]
+        }),
+        "clean" => serde_json::json!({
+            "usage": "vortex clean [--dir DIR] [--keep N] [--yes] [--json]",
+            "flags": ["--dir", "--keep", "--yes", "--json"],
+            "examples": ["vortex clean --keep 10 --json", "vortex clean --keep 10 --yes --json"],
+            "output": ["dir", "dry_run", "removed", "skipped"]
+        }),
+        "new" => serde_json::json!({
+            "usage": "vortex new <preset> <out.json>",
+            "flags": [],
+            "examples": ["vortex new cavity cases/cavity.json"],
+            "output": ["writes a case preset"]
+        }),
+        _ => return None,
+    };
+    Some(payload)
+}
+
+fn cmd_help_command(command: &str, json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
+    let Some(payload) = command_help(command) else {
+        return Err(CliError::invalid_with(
+            "unknown_command",
+            format!("unknown command '{command}'"),
+            Some("command"),
+            Some("run `vortex capabilities --json` to list commands".to_string()),
+        ));
+    };
+    if json {
+        println!("{}", compact_json(&payload)?);
+    } else {
+        println!("{}", payload["usage"].as_str().unwrap_or(""));
+        for key in ["flags", "examples", "output"] {
+            if let Some(items) = payload[key].as_array() {
+                println!("{key}:");
+                for item in items {
+                    if let Some(text) = item.as_str() {
+                        println!("  {text}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_geometry_check(mesh: &Path, json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
+    let bytes = fs::read(mesh).map_err(|e| {
+        CliError::invalid_with(
+            "unreadable_mesh",
+            format!("failed to read mesh '{}': {e}", mesh.display()),
+            Some("mesh"),
+            Some("check the mesh path and permissions".to_string()),
+        )
+    })?;
+    let name = mesh.to_string_lossy().to_string();
+    let geom = vortex_ir::parse_stl_bytes(&name, &bytes).map_err(|e| {
+        CliError::invalid_with(
+            "invalid_mesh",
+            format!("failed to parse STL '{}': {e}", mesh.display()),
+            Some("mesh"),
+            Some("export a valid binary or ASCII STL with at least one triangle".to_string()),
+        )
+    })?;
+    if geom.triangles.is_empty() {
+        return Err(CliError::invalid_with(
+            "invalid_mesh",
+            format!("STL '{}' contains no triangles", mesh.display()),
+            Some("mesh"),
+            Some("export a valid binary or ASCII STL".to_string()),
+        ));
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut min_z = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut max_z = f64::NEG_INFINITY;
+    for tri in &geom.triangles {
+        for p in tri {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            min_z = min_z.min(p.z);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+            max_z = max_z.max(p.z);
+        }
+    }
+    let payload = serde_json::json!({
+        "schema_version": "2",
+        "valid": true,
+        "format": "stl",
+        "bytes": bytes.len(),
+        "triangles": geom.triangles.len(),
+        "bounds": {
+            "min": [min_x, min_y, min_z],
+            "max": [max_x, max_y, max_z]
+        },
+        "watertight_check": "not implemented in this release"
+    });
+    if json {
+        println!("{}", compact_json(&payload)?);
+    } else {
+        println!(
+            "mesh: {} bytes, {} triangles, bounds min [{:.4}, {:.4}, {:.4}] max [{:.4}, {:.4}, {:.4}]",
+            bytes.len(),
+            geom.triangles.len(),
+            min_x,
+            min_y,
+            min_z,
+            max_x,
+            max_y,
+            max_z
+        );
+        println!("watertight check: not implemented in this release");
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_bench(json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
+    let mut case = CaseDocument::cavity_re400();
+    case.grid.nx = 64;
+    case.grid.ny = 64;
+    case.fluid.reynolds = 100.0;
+    let steps = 300u32;
+    let cells = case.grid.total_cells();
+    let started = Instant::now();
+    let mut solver = CpuLbmSolver::new(LbmConfig::from_case(&case));
+    let tel = solver.step(steps);
+    let elapsed_ms = started.elapsed().as_millis().max(1) as u64;
+    let steps_per_sec = tel.step as f64 / (elapsed_ms as f64 / 1000.0);
+    let cell_updates_per_sec = steps_per_sec * cells as f64;
+    let payload = serde_json::json!({
+        "schema_version": "2",
+        "backend": "CPU-LBM (rayon)",
+        "grid": [64, 64, 1],
+        "cells": cells,
+        "steps": tel.step,
+        "elapsed_ms": elapsed_ms,
+        "steps_per_sec": steps_per_sec,
+        "cell_updates_per_sec": cell_updates_per_sec,
+        "peak_rss_bytes": crate::resources::peak_rss_bytes(),
+        "max_speed": tel.max_speed,
+    });
+    if json {
+        println!("{}", compact_json(&payload)?);
+    } else {
+        println!(
+            "bench: {} steps in {} ms ({:.0} steps/s, {:.1} MLUPS), peak RSS {}",
+            tel.step,
+            elapsed_ms,
+            steps_per_sec,
+            cell_updates_per_sec / 1.0e6,
+            crate::resources::peak_rss_bytes()
+                .map(format_bytes)
+                .unwrap_or_else(|| "unknown".to_string())
+        );
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_resume(target: &str, json: bool) -> Result<i32, CliError> {
+    let _ = json;
+    let _ = target;
+    Err(CliError::invalid_with(
+        "resume_unsupported",
+        "resume from checkpoint is not supported in this release",
+        Some("resume"),
+        Some(
+            "start a new approved run with `vortex plan <input> --json` and `vortex run ... --approve <plan_hash> --json`"
+                .to_string(),
+        ),
+    ))
+}
+
 fn cmd_capabilities() -> Result<i32, CliError> {
     let payload = serde_json::json!({
-        "schema_version": "1",
+        "schema_version": "2",
         "cli_version": env!("CARGO_PKG_VERSION"),
         "schemas": {
             "case": "schema/case-v1.schema.json",
@@ -1416,15 +2005,15 @@ fn cmd_capabilities() -> Result<i32, CliError> {
             "plots": "schema/plot-catalog-v1.json"
         },
         "commands": [
-            "capabilities --json", "info --json", "inspect <input> --json",
-            "validate [<input>] --json", "plan <input> [--force] --json",
-            "run <input> --approve <plan_hash> --json", "status <run_id> --json",
-            "verify <run_id> --json", "result <run_id> --json", "benchmark <run_id> --json",
-            "batch <batch.json> [--plan] --json", "clean --keep N --yes --json",
-            "init-case <preset> <out.json>", "thermal <case.json> --approve <plan_hash> --json",
-            "steady <config.json>", "cht <config.json>", "vv-3d [--cpu|--gpu] --out <dir>",
-            "sod-tube --out <dir>"
+            "capabilities --json", "doctor [--json]",
+            "check <input> [--json]", "plan <input> [--force] --json",
+            "run <input> --approve <plan_hash> --json",
+            "show <run_id|path> [--detail compact|checks|full|history|artifacts] --json",
+            "sweep <sweep.json> [--plan] --json", "report <run_id|path> [--out FILE] --json",
+            "geometry check <mesh.stl> --json", "bench --json", "help <command> --json",
+            "resume <run_id> --json", "clean --keep N --yes --json", "new <preset> <out.json>"
         ],
+        "deprecated_commands": ["info", "inspect", "validate", "status", "verify", "result", "benchmark", "batch", "init-case", "thermal", "steady", "cht", "vv-3d", "sod-tube"],
         "control_stdout_max_bytes": contract::CONTROL_STDOUT_MAX_BYTES,
         "exit_codes": {"0": "ok", "1": "error", "2": "invalid_input", "3": "diverged", "4": "refused", "5": "cancelled"},
         "analyses": ["lbm", "thermal", "compressible", "fsi_export"],
@@ -1436,7 +2025,7 @@ fn cmd_capabilities() -> Result<i32, CliError> {
             "fsi_export": "contract boundary only, not executable in this release"
         },
         "approval": {"required": true, "plan_hash_field": "plan_hash", "flag": "--approve", "outside_override_flag": "--allow-outside-envelope"},
-        "artifacts": "runs/<run_id>/{job.json,result.json,manifest.json,history.jsonl,logs/solver.log,plots/}",
+        "artifacts": "runs/<run_id>/{job.json,result.json,manifest.json,history.jsonl,logs/solver.log,report.md,plots/}",
         "budget_defaults": {"gpu_duty": 0.6, "batch_target_ms": 30, "cpu_threads": "quarter of cores clamped 1..4", "max_memory_fraction": 0.6},
         "runtime_limits": {"resume_supported": false, "eta": "best effort or unknown", "steps_max": 1000000}
     });
@@ -1445,12 +2034,14 @@ fn cmd_capabilities() -> Result<i32, CliError> {
 }
 
 fn cmd_info(json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
     let system = probe_system();
     let budget = RunBudget::from_env()
         .map_err(|e| CliError::invalid_with("invalid_budget", e, None, None))?;
     let summary = budget.summary(system.physical_cpus, system.available_ram_bytes);
     let adapter = probe_adapter(budget.wants_low_power_adapter());
     let payload = serde_json::json!({
+        "schema_version": "2",
         "cli_version": env!("CARGO_PKG_VERSION"),
         "system": system,
         "adapter": adapter,
@@ -1496,7 +2087,7 @@ fn cmd_info(json: bool) -> Result<i32, CliError> {
     Ok(EXIT_OK)
 }
 
-fn read_result_file(path: &Path) -> Result<ResultDocument, CliError> {
+pub(crate) fn read_result_file(path: &Path) -> Result<ResultDocument, CliError> {
     let raw = fs::read_to_string(path)
         .map_err(|e| CliError::Other(format!("failed to read {}: {e}", path.display())))?;
     serde_json::from_str(&raw)
@@ -1548,6 +2139,7 @@ fn find_result(target: &str) -> Result<ResultDocument, CliError> {
 }
 
 fn cmd_result(target: &str, json: bool, full: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
     let doc = find_result(target)?;
     if full {
         let text = serde_json::to_string_pretty(&doc)
@@ -1703,6 +2295,7 @@ fn cmd_batch(
     force: bool,
     plan: bool,
 ) -> Result<i32, CliError> {
+    let json = json_output(json);
     let (manifest, job_paths) = load_batch(manifest_path)?;
     let out_root = out_root.unwrap_or_else(|| PathBuf::from("runs"));
     let batch_id = deterministic_batch_id(&manifest, &out_root)?;
@@ -1905,6 +2498,7 @@ fn cmd_batch(
 }
 
 fn cmd_clean(dir: Option<PathBuf>, keep: usize, yes: bool, json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
     let root = dir.unwrap_or_else(|| PathBuf::from("runs"));
     if !root.exists() {
         return Err(CliError::invalid_with(
@@ -1996,6 +2590,7 @@ fn cmd_clean(dir: Option<PathBuf>, keep: usize, yes: bool, json: bool) -> Result
 }
 
 fn cmd_validate(json: bool) -> Result<(), String> {
+    let json = json_output(json);
     // 1. 2D Cavity Re=100 smoke verification (matches vortex-lbm unit test)
     let mut cavity = CaseDocument::cavity_re400();
     cavity.grid.nx = 64;
@@ -2479,7 +3074,56 @@ fn latest_progress_step(log_path: &Path) -> Option<u64> {
     last
 }
 
+fn cmd_show(target: &str, json: bool, detail: &str) -> Result<i32, CliError> {
+    let json = json_output(json);
+    cmd_show_full(target, json, detail, None)
+}
+
 fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
+    let query = if verify { "verify" } else { "status" };
+    cmd_show_full(target, json, "compact", Some(query))
+}
+
+fn list_run_files(dir: &Path) -> Vec<serde_json::Value> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<serde_json::Value>, budget: &mut usize) {
+        if *budget == 0 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if *budget == 0 {
+                return;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out, budget);
+            } else if let Ok(meta) = entry.metadata() {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .to_string();
+                out.push(serde_json::json!({"path": rel, "bytes": meta.len()}));
+                *budget -= 1;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut budget = 64usize;
+    walk(dir, dir, &mut out, &mut budget);
+    out.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    out
+}
+
+fn cmd_show_full(
+    target: &str,
+    json: bool,
+    detail: &str,
+    query: Option<&str>,
+) -> Result<i32, CliError> {
     let dir = find_run_dir(target)?;
     let result_path = dir.join("result.json");
     let manifest_path = dir.join("manifest.json");
@@ -2489,6 +3133,84 @@ fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v.get("steps").and_then(|x| x.as_u64()))
         .unwrap_or(0);
+    if result_path.exists() && detail != "compact" {
+        let doc = read_result_file(&result_path)?;
+        match detail {
+            "full" => {
+                let text = serde_json::to_string_pretty(&doc)
+                    .map_err(|e| CliError::Other(format!("failed to serialize result: {e}")))?;
+                println!("{text}");
+                return Ok(EXIT_OK);
+            }
+            "checks" => {
+                let payload = serde_json::json!({
+                    "schema_version": "2",
+                    "run_id": doc.summary.job_id,
+                    "execution_outcome": doc.execution_outcome,
+                    "verification": doc.verification,
+                    "diagnostics": doc.diagnostics,
+                    "deliverables": doc.deliverables,
+                    "envelope": doc.envelope,
+                    "next": [
+                        {"cmd": format!("vortex show {} --detail artifacts --json", dir.display()), "why": "list output artifacts"},
+                        {"cmd": format!("vortex report {} --json", dir.display()), "why": "write the run report"}
+                    ]
+                });
+                if json {
+                    println!("{}", compact_json(&payload)?);
+                } else {
+                    println!(
+                        "run: {} verdict: {}",
+                        doc.summary.job_id, doc.verification.verdict
+                    );
+                    for c in &doc.verification.checks {
+                        println!(
+                            "check {} passed={} value={:.4} threshold={:.4} {}",
+                            c.code, c.passed, c.value, c.threshold, c.detail
+                        );
+                    }
+                }
+                return Ok(EXIT_OK);
+            }
+            "history" => {
+                let rows = checks::parse_history_file(&dir.join("history.jsonl"));
+                let start = rows.len().saturating_sub(50);
+                let tail = &rows[start..];
+                let payload = serde_json::json!({
+                    "schema_version": "2",
+                    "run_id": doc.summary.job_id,
+                    "rows": tail,
+                    "truncated": start > 0,
+                });
+                if json {
+                    println!("{}", compact_json(&payload)?);
+                } else {
+                    println!("history rows: {} (showing {})", rows.len(), tail.len());
+                }
+                return Ok(EXIT_OK);
+            }
+            "artifacts" => {
+                let payload = serde_json::json!({
+                    "schema_version": "2",
+                    "run_id": doc.summary.job_id,
+                    "artifacts": list_run_files(&dir),
+                });
+                if json {
+                    println!("{}", compact_json(&payload)?);
+                } else {
+                    for a in payload["artifacts"].as_array().into_iter().flatten() {
+                        println!(
+                            "{} {}",
+                            a["path"].as_str().unwrap_or(""),
+                            format_bytes(a["bytes"].as_u64().unwrap_or(0))
+                        );
+                    }
+                }
+                return Ok(EXIT_OK);
+            }
+            _ => {}
+        }
+    }
     let phase;
     let run_id: String;
     let case_id: String;
@@ -2503,6 +3225,14 @@ fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
     let mut artifacts = list_run_artifacts(&dir);
     let mut approved = false;
     let mut plan_hash_value: Option<String> = None;
+    let mut checks_passed: Option<usize> = None;
+    let mut checks_failed: Option<usize> = None;
+    let mut first_failed_check: Option<String> = None;
+    let mut backend_value: Option<String> = None;
+    let mut residual_value: Option<f32> = None;
+    let mut cd_value: Option<f32> = None;
+    let mut cl_value: Option<f32> = None;
+    let mut next: Vec<serde_json::Value> = Vec::new();
     if result_path.exists() {
         let doc = read_result_file(&result_path)?;
         run_id = doc.summary.job_id.clone();
@@ -2510,6 +3240,10 @@ fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
         steps_completed = doc.summary.steps_completed;
         steps_requested = u64::from(doc.summary.steps_requested);
         latest_residual = Some(doc.summary.residual);
+        residual_value = Some(doc.summary.residual);
+        cd_value = Some(doc.summary.cd);
+        cl_value = Some(doc.summary.cl);
+        backend_value = Some(doc.summary.backend.clone());
         warnings_count = doc.warnings.len();
         verification_verdict = doc.verification.verdict.clone();
         phase = if doc.execution_outcome.is_empty() {
@@ -2521,6 +3255,14 @@ fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
             doc.execution_outcome.clone()
         };
         eta = None;
+        checks_passed = Some(doc.verification.checks.iter().filter(|c| c.passed).count());
+        checks_failed = Some(doc.verification.checks.iter().filter(|c| !c.passed).count());
+        first_failed_check = doc
+            .verification
+            .checks
+            .iter()
+            .find(|c| !c.passed)
+            .map(|c| c.code.clone());
         for d in doc.diagnostics.iter().take(4) {
             diagnostics.push(
                 serde_json::json!({"code": d.code, "severity": d.severity, "message": d.message}),
@@ -2546,6 +3288,16 @@ fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
             }
             artifacts = all.into_iter().take(24).collect();
         }
+        if verification_verdict != "converged" {
+            next.push(serde_json::json!({
+                "cmd": format!("vortex show {} --detail checks --json", dir.display()),
+                "why": "inspect verification checks and diagnostics"
+            }));
+        }
+        next.push(serde_json::json!({
+            "cmd": format!("vortex report {} --json", dir.display()),
+            "why": "write the deterministic run report"
+        }));
     } else if manifest_path.exists() {
         let raw = fs::read_to_string(&manifest_path)
             .map_err(|e| CliError::Other(format!("failed to read manifest: {e}")))?;
@@ -2582,6 +3334,10 @@ fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
             actions
                 .push("start a new approved run; resume from snapshot is unsupported".to_string());
         }
+        next.push(serde_json::json!({
+            "cmd": format!("vortex show {} --json", dir.display()),
+            "why": "poll status from disk until the run finishes"
+        }));
     } else {
         return Err(CliError::invalid_with(
             "result_not_found",
@@ -2590,7 +3346,8 @@ fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
             None,
         ));
     }
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
+        "schema_version": "2",
         "run_id": run_id,
         "case_id": case_id,
         "phase": phase,
@@ -2599,14 +3356,26 @@ fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
         "latest_residual": latest_residual,
         "warnings_count": warnings_count,
         "verification_verdict": verification_verdict,
+        "checks_passed": checks_passed,
+        "checks_failed": checks_failed,
+        "first_failed_check": first_failed_check,
         "diagnostics": diagnostics,
         "suggested_actions": actions,
         "artifacts": artifacts,
         "eta": if eta.is_some() { serde_json::json!(eta) } else { serde_json::json!("unknown") },
         "approved": approved,
         "plan_hash": plan_hash_value,
-        "query": if verify { "verify" } else { "status" },
+        "next": next,
     });
+    if let Some(q) = query {
+        payload["query"] = serde_json::json!(q);
+    }
+    if result_path.exists() {
+        payload["backend"] = serde_json::json!(backend_value);
+        payload["residual"] = serde_json::json!(residual_value);
+        payload["cd"] = serde_json::json!(cd_value);
+        payload["cl"] = serde_json::json!(cl_value);
+    }
     if json {
         println!("{}", compact_json(&payload)?);
     } else {
@@ -2629,7 +3398,187 @@ fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
     Ok(EXIT_OK)
 }
 
+fn render_report(doc: &ResultDocument) -> String {
+    let mut out = String::new();
+    out.push_str("# vortex-cfd run report\n\n");
+    out.push_str(&format!("- Run: {}\n", doc.summary.job_id));
+    out.push_str(&format!("- Case: {}\n", doc.summary.case_id));
+    out.push_str(&format!(
+        "- Execution: {} (status {}, exit {})\n",
+        doc.execution_outcome, doc.summary.status, doc.summary.exit_code
+    ));
+    out.push_str(&format!("- Backend: {}\n", doc.summary.backend));
+    out.push_str(&format!(
+        "- Verification verdict: {}\n",
+        doc.verification.verdict
+    ));
+    out.push_str(&format!(
+        "- Steps: {} / {}\n",
+        doc.summary.steps_completed, doc.summary.steps_requested
+    ));
+    out.push_str(&format!(
+        "- Residual: {:.6}, Cd: {:.6}, Cl: {:.6}\n",
+        doc.summary.residual, doc.summary.cd, doc.summary.cl
+    ));
+    out.push_str(&format!(
+        "- Elapsed: {} ms ({:.1} steps/s), peak RSS: {}\n\n",
+        doc.summary.elapsed_ms,
+        doc.summary.steps_per_sec,
+        doc.peak_rss_bytes
+            .map(format_bytes)
+            .unwrap_or_else(|| "unknown".to_string())
+    ));
+    out.push_str("## Verification checks\n\n");
+    out.push_str("| code | name | value | threshold | passed | detail |\n");
+    out.push_str("| :--- | :--- | ---: | ---: | :--- | :--- |\n");
+    for c in &doc.verification.checks {
+        out.push_str(&format!(
+            "| {} | {} | {:.6} | {:.6} | {} | {} |\n",
+            c.code, c.name, c.value, c.threshold, c.passed, c.detail
+        ));
+    }
+    out.push_str(&format!("\nCriterion: {}\n\n", doc.verification.criterion));
+    out.push_str("## Diagnostics\n\n");
+    if doc.diagnostics.is_empty() {
+        out.push_str("None.\n\n");
+    } else {
+        for d in &doc.diagnostics {
+            out.push_str(&format!("- {} ({}) {}\n", d.code, d.severity, d.message));
+            for a in &d.suggested_actions {
+                out.push_str(&format!("  - {}: {}\n", a.action, a.rationale));
+            }
+        }
+        out.push('\n');
+    }
+    if let Some(c) = &doc.conventions {
+        out.push_str("## Conventions\n\n");
+        out.push_str(&format!(
+            "- Dimension: {}, units: {}\n",
+            c.dimension, c.units
+        ));
+        out.push_str(&format!("- Model: {}\n", c.model));
+        out.push_str(&format!(
+            "- Grid: {}x{}x{}, Reynolds: {}, u_ref_lattice: {:.6}\n",
+            c.grid[0], c.grid[1], c.grid[2], c.reynolds, c.u_ref_lattice
+        ));
+        out.push_str(&format!("- Cd: {}\n", c.cd_definition));
+        out.push_str(&format!("- Cl: {}\n", c.cl_definition));
+        out.push_str(&format!("- Force sign: {}\n", c.force_sign));
+        for note in &c.notes {
+            out.push_str(&format!("- {}\n", note));
+        }
+        out.push('\n');
+    }
+    out.push_str("## Envelope\n\n");
+    out.push_str(&format!(
+        "- Analysis: {}, status: {}\n",
+        doc.envelope.analysis, doc.envelope.status
+    ));
+    out.push_str(&format!("- Limits: {}\n", doc.envelope.limits));
+    out.push_str(&format!("- Reason: {}\n", doc.envelope.reason));
+    out.push_str(&format!(
+        "- Override allowed: {}, used: {}\n\n",
+        doc.envelope.override_allowed, doc.envelope.override_used
+    ));
+    out.push_str("## Deliverables\n\n");
+    if doc.deliverables.is_empty() {
+        out.push_str("None recorded.\n\n");
+    } else {
+        out.push_str("| name | status | reason | artifact |\n");
+        out.push_str("| :--- | :--- | :--- | :--- |\n");
+        for d in &doc.deliverables {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                d.name,
+                d.status,
+                d.reason,
+                d.artifact.clone().unwrap_or_default()
+            ));
+        }
+        out.push('\n');
+    }
+    if let Some(p) = &doc.provenance {
+        out.push_str("## Provenance\n\n");
+        out.push_str(&format!("- CLI version: {}\n", p.cli_version));
+        out.push_str(&format!("- Schema version: {}\n", p.schema_version));
+        out.push_str(&format!(
+            "- Source revision: {}\n",
+            p.source_revision
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string())
+        ));
+        out.push_str(&format!("- Case hash: {}\n", p.case_hash));
+        out.push_str(&format!("- Job hash: {}\n", p.job_hash));
+        if let Some(a) = &p.approval {
+            out.push_str(&format!(
+                "- Approval: {} ({}), approved at {}\n",
+                a.plan_hash, a.approval_method, a.approved_at_unix
+            ));
+        }
+        out.push_str(&format!(
+            "- Started: {}, finished: {}, elapsed: {} ms\n\n",
+            p.started_unix, p.finished_unix, p.elapsed_ms
+        ));
+    }
+    out.push_str("## Artifacts\n\n");
+    for o in &doc.outputs {
+        out.push_str(&format!("- {}\n", o));
+    }
+    out.push_str("\nGenerated deterministically from result.json by vortex report.\n");
+    out
+}
+
+fn cmd_report(target: &str, out: Option<PathBuf>, json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
+    let dir = find_run_dir(target)?;
+    let result_path = dir.join("result.json");
+    if !result_path.exists() {
+        return Err(CliError::invalid_with(
+            "result_not_found",
+            format!("no finished result.json in {}", dir.display()),
+            Some("target"),
+            Some("wait for the run to finish with vortex show, then run report".to_string()),
+        ));
+    }
+    let doc = read_result_file(&result_path)?;
+    let markdown = render_report(&doc);
+    let default_path = dir.join("report.md");
+    atomic_write(&default_path, markdown.as_bytes())?;
+    let report_path = match out {
+        Some(path) => {
+            let target_path = if path.is_dir() {
+                path.join("report.md")
+            } else {
+                path
+            };
+            atomic_write(&target_path, markdown.as_bytes())?;
+            target_path
+        }
+        None => default_path,
+    };
+    let payload = serde_json::json!({
+        "schema_version": "2",
+        "run_id": doc.summary.job_id,
+        "report_path": report_path.display().to_string(),
+        "bytes": markdown.len(),
+        "verification_verdict": doc.verification.verdict,
+        "execution_outcome": doc.execution_outcome,
+    });
+    if json {
+        println!("{}", compact_json(&payload)?);
+    } else {
+        println!(
+            "report {} ({} bytes) verdict {}",
+            report_path.display(),
+            markdown.len(),
+            doc.verification.verdict
+        );
+    }
+    Ok(EXIT_OK)
+}
+
 fn cmd_benchmark(target: &str, json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
     let doc = find_result(target)?;
     let entry = load_benchmarks()
         .into_iter()
@@ -2697,7 +3646,19 @@ fn cmd_benchmark(target: &str, json: bool) -> Result<i32, CliError> {
 
 fn emit_error(err: &CliError, json_mode: bool) {
     if json_mode {
-        match compact_json(&err.to_payload()) {
+        let mut payload = serde_json::to_value(err.to_payload()).unwrap_or(serde_json::Value::Null);
+        if let Some(hint) = err.hint() {
+            if let Some(pos) = hint.find("`vortex ") {
+                let rest = &hint[pos + 1..];
+                if let Some(end) = rest.find('`') {
+                    let cmd = &rest[..end];
+                    payload["error"]["next"] = serde_json::json!([
+                        {"cmd": cmd, "why": "run the hint command"}
+                    ]);
+                }
+            }
+        }
+        match compact_json(&payload) {
             Ok(text) => println!("{text}"),
             Err(_) => println!(
                 "{{\"error\":{{\"code\":\"{}\",\"message\":\"error\",\"exit_code\":{}}}}}",
@@ -2719,6 +3680,17 @@ fn dispatch(cmd: Command) -> Result<i32, CliError> {
             print_help();
             Ok(EXIT_OK)
         }
+        Command::HelpTopic { command, json } => cmd_help_command(&command, json),
+        Command::Check { input, json } => cmd_check(&input, json),
+        Command::Show {
+            target,
+            json,
+            detail,
+        } => cmd_show(&target, json, &detail),
+        Command::Report { target, out, json } => cmd_report(&target, out, json),
+        Command::GeometryCheck { mesh, json } => cmd_geometry_check(&mesh, json),
+        Command::Bench { json } => cmd_bench(json),
+        Command::Resume { target, json } => cmd_resume(&target, json),
         Command::Validate {
             input: Some(path),
             json,
@@ -2805,8 +3777,9 @@ fn dispatch(cmd: Command) -> Result<i32, CliError> {
 }
 
 fn main() {
+    use std::io::IsTerminal as _;
     let raw_args: Vec<String> = env::args().collect();
-    let json_requested = raw_args.iter().any(|a| a == "--json");
+    let json_requested = raw_args.iter().any(|a| a == "--json") || !std::io::stdout().is_terminal();
     let cmd = match parse_args(raw_args) {
         Ok(c) => c,
         Err(msg) => {

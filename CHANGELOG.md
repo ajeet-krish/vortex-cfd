@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (contract v2, 2026-12-19)
+
+- Control contract schema_version 2: JSON is the default when stdout is not a TTY; `--json` still accepted.
+- New commands: `doctor`, `check`, `show` (compact|checks|full|history|artifacts), `report`, `sweep` (alias of `batch`), `geometry check`, `bench`, `help <command> --json`, and `resume` refusal (`resume_unsupported`). `new` aliases `init-case`; `info`, `inspect`, `validate`, `status`, `verify`, `result`, `benchmark`, `batch`, `init-case` remain as deprecated aliases; experimental legacy commands (`thermal`, `steady`, `cht`, `vv-3d`, `sod-tube`) are hidden aliases.
+- `plan` adds schema_version 2, resolved assumptions, warning codes, and a literal `next` run command that reproduces the exact approved hash; invalid plans point to `check`. Errors whose hint contains a quoted vortex command now include `error.next[0].cmd`.
+- `run` compact summary adds schema_version 2, check counts, first failed check, diagnostic codes, artifact names, and next commands; default run ids are deterministic `<case>-<plan_hash12>` and repeat approved runs return `reused: true` without recomputing. `ResultDocument` carries top-level schema_version 2.
+- `report` writes deterministic `<run>/report.md` (Markdown with checks, diagnostics, conventions, envelope, deliverables, provenance, artifacts) and copies to `--out`; `geometry check` reports STL bounds/triangles and fails closed on invalid meshes; `bench` reports CPU steps/s, cell updates/s and peak RSS.
+- Skill rewritten to one screen for contract v2; README and usage loop updated; drift checks cover canonical plus deprecated commands, help metadata, schema fields and file references.
+- Agent evaluation harness updated to v2 loops: 8 calls, 10,194 stdout bytes (~2,547 tokens), zero failures vs pre-v2 scripted baseline of 10 calls; contract v2 baseline in `benchmarks/agent_eval/contract_v2.json`.
+
 ## Unreleased (fix-first slice, 2026-12-19)
 
 - Restored CI workflow for macOS and Linux CPU with fmt, clippy, tests, diagnostics registry check, validation smoke and contract drift checks (`scripts/ci.sh`, `scripts/check_contract_drift.py`).

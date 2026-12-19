@@ -40,31 +40,55 @@ def parse_commands() -> set[str]:
         for name in re.findall(r'"([a-z0-9-]+)"', lhs):
             if not name.startswith("-"):
                 names.add(name)
-    names.discard("help")
     return names
 
 
-def capabilities_commands() -> set[str]:
-    out = subprocess.run(
-        ["cargo", "run", "-q", "-p", "vortex-cli", "--", "capabilities", "--json"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
+def run_vortex(args: list[str]) -> subprocess.CompletedProcess[str]:
+    binary = ROOT / "target" / "debug" / "vortex"
+    cmd = (
+        [str(binary)]
+        if binary.exists()
+        else ["cargo", "run", "-q", "-p", "vortex-cli", "--"]
     )
-    data = json.loads(out.stdout)
-    return {entry.split()[0] for entry in data["commands"]}
+    return subprocess.run(
+        cmd + args, cwd=ROOT, capture_output=True, text=True, check=True
+    )
+
+
+def capabilities_data() -> dict:
+    return json.loads(run_vortex(["capabilities", "--json"]).stdout)
 
 
 def check_capabilities() -> None:
     parsed = parse_commands()
-    listed = capabilities_commands()
-    missing = sorted(parsed - listed)
-    extra = sorted(listed - parsed)
+    data = capabilities_data()
+    listed = {entry.split()[0] for entry in data["commands"]}
+    deprecated = set(data.get("deprecated_commands", []))
+    missing = sorted(parsed - listed - deprecated)
+    extra = sorted((listed | deprecated) - parsed)
     if missing:
         FAILS.append(f"capabilities missing parser commands: {missing}")
     if extra:
         FAILS.append(f"capabilities lists unknown commands: {extra}")
+    if data.get("schema_version") != "2":
+        FAILS.append("capabilities schema_version is not 2")
+    for name in sorted(listed):
+        if name == "help":
+            continue
+        args = ["help", name, "--json"]
+        proc = subprocess.run(
+            (
+                [str(ROOT / "target" / "debug" / "vortex")]
+                if (ROOT / "target" / "debug" / "vortex").exists()
+                else ["cargo", "run", "-q", "-p", "vortex-cli", "--"]
+            )
+            + args,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            FAILS.append(f"help metadata missing for command {name}")
 
 
 def check_skill(parsed: set[str]) -> None:

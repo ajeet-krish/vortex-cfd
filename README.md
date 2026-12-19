@@ -19,12 +19,12 @@ cargo build --release -p vortex-cli
 cargo test --workspace
 cargo run -p vortex-cli -- validate
 
-# Review a plan, approve its hash, then run
+# Check, review a plan, approve its hash, then run
+cargo run -p vortex-cli -- check examples/job_3d_sphere_re100.json --json
 cargo run -p vortex-cli -- plan examples/job_3d_sphere_re100.json --json
 cargo run -p vortex-cli -- run examples/job_3d_sphere_re100.json --approve <plan_hash> --json
-cargo run -p vortex-cli -- status <run_id> --json
-cargo run -p vortex-cli -- verify <run_id> --json
-cargo run -p vortex-cli -- result <run_id> --json
+cargo run -p vortex-cli -- show <run_id> --json
+cargo run -p vortex-cli -- report <run_id> --json
 ```
 
 A run writes `runs/<run_id>/`: `job.json`, `result.json` (verification verdict, checks, conventions, deliverables, diagnostics, provenance, approval), `history.jsonl`, `manifest.json`, `logs/solver.log`, `plots/`, and the field snapshot/VTK artifacts.
@@ -50,14 +50,20 @@ scripts/               soak test and diagnostics registry check
 
 ```bash
 vortex capabilities --json
-vortex inspect job.json --json
-vortex validate job.json --json
-vortex plan job.json --json            # verdict, plan_hash, envelope, benchmark
+vortex doctor --json
+vortex check job.json --json
+vortex plan job.json --json            # verdict, plan_hash, assumptions, next
 vortex run job.json --approve <plan_hash> --json
-vortex status <run_id> --json
-vortex benchmark <run_id> --json
-vortex batch batch.json --json
+vortex show <run_id> --json            # add --detail checks|full|history|artifacts
+vortex report <run_id> --json          # writes <run>/report.md
+vortex sweep batch.json --plan --json  # prints per-job plan_hash for approvals
+vortex help plan --json
 ```
+
+Control commands emit compact JSON when stdout is not a TTY; `--json` is
+still accepted. Deprecated aliases (`info`, `inspect`, `validate`, `status`,
+`verify`, `result`, `benchmark`, `batch`, `init-case`) keep working for one
+release; see `docs/RFC-0001-cli-contract-v2.md`.
 
 Exit codes: 0 ok, 1 error, 2 invalid input, 3 diverged, 4 refused (approval, budget, GPU busy, envelope), 5 cancelled. Control stdout is compact and capped at 2 KB; solver logs go to disk only. See [docs/AGENT_USAGE.md](docs/AGENT_USAGE.md), [docs/HARDWARE_BUDGET.md](docs/HARDWARE_BUDGET.md), [docs/REQUIREMENTS_AGENT_FORWARD.md](docs/REQUIREMENTS_AGENT_FORWARD.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

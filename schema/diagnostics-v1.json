@@ -509,6 +509,17 @@
       "exit_code": 2
     },
     {
+      "code": "resume_unsupported",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "resume from checkpoint is not supported in this release",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "start a new approved run with vortex plan <input> --json and vortex run --approve <plan_hash> --json",
+      "exit_code": 2
+    },
+    {
       "code": "run_cancelled",
       "kind": "diagnostic",
       "severity": "warning",
@@ -647,6 +658,17 @@
         "field"
       ],
       "suggested_action": "use backend gpu or auto with a GPU adapter, or set trt to false",
+      "exit_code": 2
+    },
+    {
+      "code": "unknown_command",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "command name is not recognized by help",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "run vortex capabilities --json to list commands",
       "exit_code": 2
     },
     {

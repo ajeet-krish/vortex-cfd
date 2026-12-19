@@ -4,19 +4,27 @@ The CLI is designed to be driven by an agent: one reviewable input file, one
 bounded JSON object on stdout, artifacts on disk, stable exit codes, and a
 preflight that refuses work before it allocates memory.
 
-## The loop
+## The loop (contract v2)
 
 ```bash
 vortex capabilities --json     # learn commands, exit codes, limits (one small call)
-vortex inspect job.json --json # counts, ranges, names only
-vortex validate job.json --json
-vortex plan job.json --json    # verdict, hint, plan_hash, envelope, benchmark
-vortex run job.json --approve <plan_hash> --json   # approved run; full record in result.json
-vortex status <run_id> --json  # phase, progress, verdict, diagnostics, artifacts
-vortex verify <run_id> --json  # same surface, verification focused
-vortex benchmark <run_id> --json
-vortex result <run_id> --json  # bounded summary without rerunning
+vortex doctor --json           # host, adapter, resolved budget defaults
+vortex check job.json --json   # counts, validation errors with fixes, next command
+vortex plan job.json --json    # verdict, plan_hash, assumptions, warnings, next
+vortex run job.json --approve <plan_hash> --json   # approved run; compact result with next actions
+vortex show <run_id> --json    # phase, progress, verdict, checks, artifacts, eta, next
+vortex show <run_id> --detail checks --json       # full checks and diagnostics evidence
+vortex report <run_id> --json  # deterministic <run>/report.md plus bounded summary
+vortex help plan --json        # machine-readable flags, examples, output fields
 ```
+
+Contract v2 also adds `sweep` (owner-facing name for `batch`), `geometry check
+<mesh.stl>`, `bench`, and `new` (alias of `init-case`). Old names (`info`,
+`inspect`, `validate`, `status`, `verify`, `result`, `benchmark`, `batch`,
+`init-case`) remain as deprecated aliases for this release. Legacy
+experimental commands (`thermal`, `steady`, `cht`, `vv-3d`, `sod-tube`) are
+hidden aliases. JSON is the default when stdout is not a TTY. Full design:
+`docs/RFC-0001-cli-contract-v2.md`; short skill: `skills/vortex-cfd/SKILL.md`.
 
 No interactive prompts, no spinners, no colors, no solver logs on stdout.
 Solver logs and progress go to `runs/<run_id>/logs/solver.log`. Control

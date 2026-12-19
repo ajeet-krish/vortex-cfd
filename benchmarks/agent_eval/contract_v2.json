@@ -1,0 +1,219 @@
+{
+  "schema_version": "1",
+  "generated_at_unix": 1797695474,
+  "commit": "contract-v2 working tree (base 10452b3)",
+  "contract": "v2",
+  "mode": "scripted",
+  "tasks": [
+    {
+      "name": "RT-A run example",
+      "description": "Plan, approve and run the sphere example on CPU",
+      "calls": 3,
+      "target_calls": 2,
+      "stdout_bytes": 3710,
+      "target_stdout_bytes": 4500,
+      "approx_tokens": 927,
+      "failures": 0,
+      "retries": 0,
+      "elapsed_ms": 4074,
+      "source_reads": 0,
+      "command_log": [
+        {
+          "args": [
+            "plan",
+            "examples/job_3d_sphere_re100.json",
+            "--steps",
+            "100",
+            "--backend",
+            "cpu",
+            "--out",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-vhcbm29o/rt_a",
+            "--json"
+          ],
+          "exit": 0,
+          "stdout_bytes": 1713,
+          "stderr_bytes": 0,
+          "elapsed_ms": 7
+        },
+        {
+          "args": [
+            "run",
+            "examples/job_3d_sphere_re100.json",
+            "--steps",
+            "100",
+            "--backend",
+            "cpu",
+            "--out",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-vhcbm29o/rt_a",
+            "--json",
+            "--approve",
+            "0137c8b3e748d42d0fe074367fa6ca5e568f24b6822af8bdebb1cf23a2dc4071"
+          ],
+          "exit": 0,
+          "stdout_bytes": 1544,
+          "stderr_bytes": 0,
+          "elapsed_ms": 4064
+        },
+        {
+          "args": [
+            "result",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-vhcbm29o/rt_a",
+            "--json"
+          ],
+          "exit": 0,
+          "stdout_bytes": 453,
+          "stderr_bytes": 0,
+          "elapsed_ms": 3
+        }
+      ]
+    },
+    {
+      "name": "RT-B authoring check",
+      "description": "Inspect and validate the duct reference job",
+      "calls": 2,
+      "target_calls": 2,
+      "stdout_bytes": 435,
+      "target_stdout_bytes": 1500,
+      "approx_tokens": 108,
+      "failures": 0,
+      "retries": 0,
+      "elapsed_ms": 6,
+      "source_reads": 0,
+      "command_log": [
+        {
+          "args": [
+            "inspect",
+            "benchmarks/reference/duct_loss/job.json",
+            "--json"
+          ],
+          "exit": 0,
+          "stdout_bytes": 394,
+          "stderr_bytes": 0,
+          "elapsed_ms": 3
+        },
+        {
+          "args": [
+            "validate",
+            "benchmarks/reference/duct_loss/job.json",
+            "--json"
+          ],
+          "exit": 0,
+          "stdout_bytes": 41,
+          "stderr_bytes": 0,
+          "elapsed_ms": 3
+        }
+      ]
+    },
+    {
+      "name": "RT-C batch sweep",
+      "description": "Plan, approve and run two reference jobs",
+      "calls": 2,
+      "target_calls": 2,
+      "stdout_bytes": 1369,
+      "target_stdout_bytes": 8000,
+      "approx_tokens": 342,
+      "failures": 0,
+      "retries": 0,
+      "elapsed_ms": 2172,
+      "source_reads": 0,
+      "command_log": [
+        {
+          "args": [
+            "batch",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-vhcbm29o/batch/batch.json",
+            "--plan",
+            "--json",
+            "--out-root",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-vhcbm29o/batch_runs"
+          ],
+          "exit": 0,
+          "stdout_bytes": 1103,
+          "stderr_bytes": 0,
+          "elapsed_ms": 3
+        },
+        {
+          "args": [
+            "sweep",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-vhcbm29o/batch/batch.json",
+            "--json",
+            "--out-root",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-vhcbm29o/batch_runs"
+          ],
+          "exit": 0,
+          "stdout_bytes": 266,
+          "stderr_bytes": 0,
+          "elapsed_ms": 2169
+        }
+      ]
+    },
+    {
+      "name": "RT-D diagnose run",
+      "description": "Plan, run and inspect a short non-converged cavity run",
+      "calls": 3,
+      "target_calls": 3,
+      "stdout_bytes": 5790,
+      "target_stdout_bytes": 4500,
+      "approx_tokens": 1447,
+      "failures": 0,
+      "retries": 0,
+      "elapsed_ms": 52,
+      "source_reads": 0,
+      "command_log": [
+        {
+          "args": [
+            "plan",
+            "cases/2d_cavity_re100.json",
+            "--steps",
+            "20",
+            "--cpu",
+            "--out",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-vhcbm29o/rt_d",
+            "--json"
+          ],
+          "exit": 0,
+          "stdout_bytes": 1545,
+          "stderr_bytes": 0,
+          "elapsed_ms": 4
+        },
+        {
+          "args": [
+            "run",
+            "cases/2d_cavity_re100.json",
+            "--steps",
+            "20",
+            "--cpu",
+            "--out",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-vhcbm29o/rt_d",
+            "--json",
+            "--approve",
+            "4ab71d3b846a8c334b3e6d912246ace063c092cddb4ac5af3ca2a26c2c5131a7"
+          ],
+          "exit": 0,
+          "stdout_bytes": 1400,
+          "stderr_bytes": 0,
+          "elapsed_ms": 45
+        },
+        {
+          "args": [
+            "show",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-vhcbm29o/rt_d",
+            "--detail",
+            "checks",
+            "--json"
+          ],
+          "exit": 0,
+          "stdout_bytes": 2845,
+          "stderr_bytes": 0,
+          "elapsed_ms": 3
+        }
+      ]
+    }
+  ],
+  "totals": {
+    "calls": 10,
+    "stdout_bytes": 11304,
+    "approx_tokens": 2824,
+    "failures": 0,
+    "elapsed_ms": 6304
+  }
+}

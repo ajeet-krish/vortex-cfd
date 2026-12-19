@@ -2,8 +2,15 @@
 //! artifact writes and the result document.
 
 use std::fs;
+use std::io::IsTerminal;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// True when JSON was requested explicitly or stdout is not a terminal.
+/// Control commands emit compact JSON in pipes and CI by default.
+pub fn json_output(requested: bool) -> bool {
+    requested || !std::io::stdout().is_terminal()
+}
 
 use serde::{Deserialize, Serialize};
 use vortex_lbm::{BudgetSummary, RunSummary};
@@ -364,6 +371,8 @@ pub struct PlotArtifact {
 /// Full result written to `<run>/result.json` and printed with `run --json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResultDocument {
+    #[serde(default = "result_schema_version")]
+    pub schema_version: String,
     #[serde(flatten)]
     pub summary: RunSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -400,6 +409,10 @@ pub struct ResultDocument {
     pub objective: Option<String>,
     #[serde(default)]
     pub envelope: EnvelopeReport,
+}
+
+fn result_schema_version() -> String {
+    "2".to_string()
 }
 
 /// Bounded view used by `vortex result --summary`.
@@ -463,15 +476,6 @@ pub struct Manifest {
     pub log_file: String,
     pub result_file: String,
     pub budget: BudgetSummary,
-}
-
-/// Generate a collision-free run id: `<case_token>-<unix_secs>-<pid>`.
-pub fn new_run_id(case_token: &str) -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format!("{}-{}-{}", case_token, secs, std::process::id())
 }
 
 pub fn now_unix() -> u64 {
@@ -548,8 +552,8 @@ mod tests {
 
     #[test]
     fn run_ids_are_safe_segments() {
-        let id = new_run_id("cavity_re100");
-        assert!(is_safe_run_id(&id), "{id}");
+        let id = "cavity_re100-0123456789ab";
+        assert!(is_safe_run_id(id), "{id}");
         assert!(id.starts_with("cavity_re100-"));
         assert!(!is_safe_run_id("../escape"));
         assert!(!is_safe_run_id("a/b"));

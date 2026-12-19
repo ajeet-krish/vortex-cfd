@@ -97,11 +97,11 @@ def run_scripted(bin_path: str) -> dict:
     tmp = Path(tempfile.mkdtemp(prefix="vortex-agent-eval-"))
     tasks: list[Task] = []
     try:
-        # RT-A: run an example end to end and return the verdict and residual.
+        # RT-A: run an example end to end; the run summary carries the verdict.
         task = Task(
             "RT-A run example",
             "Plan, approve and run the sphere example on CPU",
-            3,
+            2,
             4500,
         )
         out = tmp / "rt_a"
@@ -124,25 +124,21 @@ def run_scripted(bin_path: str) -> dict:
         )
         if rc != 0:
             raise RuntimeError(f"RT-A run failed: {stdout}")
-        task.run(bin_path, ["result", str(out), "--json"])
         tasks.append(task)
 
-        # RT-B: inspect and validate an authored reference case.
+        # RT-B: one check call on an authored reference case.
         task = Task(
             "RT-B authoring check",
-            "Inspect and validate the duct reference job",
-            2,
+            "Check the duct reference job",
+            1,
             1500,
         )
         job = "benchmarks/reference/duct_loss/job.json"
-        task.run(bin_path, ["inspect", job, "--json"])
-        task.run(bin_path, ["validate", job, "--json"])
+        task.run(bin_path, ["check", job, "--json"])
         tasks.append(task)
 
         # RT-C: plan and run a two-job sweep under one approval list.
-        task = Task(
-            "RT-C batch sweep", "Plan, approve and run two reference jobs", 2, 8000
-        )
+        task = Task("RT-C sweep", "Plan, approve and run two reference jobs", 2, 8000)
         batch_dir = tmp / "batch"
         batch_dir.mkdir(parents=True)
         out_root = tmp / "batch_runs"
@@ -159,7 +155,7 @@ def run_scripted(bin_path: str) -> dict:
         rc, stdout = task.run(
             bin_path,
             [
-                "batch",
+                "sweep",
                 str(manifest_path),
                 "--plan",
                 "--json",
@@ -168,24 +164,24 @@ def run_scripted(bin_path: str) -> dict:
             ],
         )
         if rc != 0:
-            raise RuntimeError(f"RT-C batch plan failed: {stdout}")
+            raise RuntimeError(f"RT-C sweep plan failed: {stdout}")
         approvals = json.loads(stdout)["approvals"]
         manifest["approvals"] = approvals
         manifest_path.write_text(json.dumps(manifest, indent=2))
         rc, stdout = task.run(
             bin_path,
-            ["batch", str(manifest_path), "--json", "--out-root", str(out_root)],
+            ["sweep", str(manifest_path), "--json", "--out-root", str(out_root)],
         )
         if rc != 0:
-            raise RuntimeError(f"RT-C batch run failed: {stdout}")
+            raise RuntimeError(f"RT-C sweep run failed: {stdout}")
         tasks.append(task)
 
-        # RT-D: diagnose a not-converged short run and read its status.
+        # RT-D: diagnose a not-converged short run with checks detail.
         task = Task(
             "RT-D diagnose run",
             "Plan, run and inspect a short non-converged cavity run",
             3,
-            4500,
+            6500,
         )
         out = tmp / "rt_d"
         base = [
@@ -202,7 +198,7 @@ def run_scripted(bin_path: str) -> dict:
             raise RuntimeError(f"RT-D plan failed: {stdout}")
         hash_value = json.loads(stdout)["plan_hash"]
         task.run(bin_path, ["run"] + base + ["--approve", hash_value])
-        task.run(bin_path, ["status", str(out), "--json"])
+        task.run(bin_path, ["show", str(out), "--detail", "checks", "--json"])
         tasks.append(task)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -224,7 +220,7 @@ def run_scripted(bin_path: str) -> dict:
             capture_output=True,
             text=True,
         ).stdout.strip(),
-        "contract": "pre-v2 (fix-first slice applied)",
+        "contract": "v2",
         "mode": "scripted",
         "tasks": summaries,
         "totals": totals,

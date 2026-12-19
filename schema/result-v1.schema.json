@@ -34,6 +34,10 @@
     "envelope"
   ],
   "properties": {
+    "schema_version": {
+      "type": "string",
+      "description": "Control/result contract schema version (2 in this release)."
+    },
     "job_id": {
       "type": "string",
       "description": "Unique run id: <case_token>-<unix_secs>-<pid>."

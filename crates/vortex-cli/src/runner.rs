@@ -31,11 +31,12 @@ use crate::checks::{
     plan_hash, resolve_envelope, write_history_plots, VerificationInputs,
 };
 use crate::contract::{
-    atomic_write, compact_json, is_safe_run_id, new_run_id, now_unix, ApprovalRecord, CliError,
-    Conventions, Diagnostic, HistoryRow, Manifest, Provenance, ResultDocument, EXIT_CANCELLED,
-    EXIT_DIVERGED, EXIT_OK,
+    atomic_write, compact_json, is_safe_run_id, now_unix, ApprovalRecord, CliError, Conventions,
+    Diagnostic, HistoryRow, Manifest, Provenance, ResultDocument, EXIT_CANCELLED, EXIT_DIVERGED,
+    EXIT_OK,
 };
 use crate::job::{apply_job_budget, load_input, resolved_job, validate_input, Input};
+use crate::read_result_file;
 use crate::resources::{peak_rss_bytes, probe_system, process_alive, SystemResources};
 use crate::{
     format_surface_vtk_3d, format_vtk_structured_points, format_vtk_structured_points_3d,
@@ -661,6 +662,7 @@ fn exec_lbm_3d(
     let mut force_history: Vec<serde_json::Value> = Vec::new();
     let mut flux_q_prev: Option<f64> = None;
     let mut acc: Option<AvgAcc> = None;
+    let mut acc_ru: Option<Vec<f32>> = None;
     let mut samples: u64 = 0;
     let mut outputs = Vec::new();
 
@@ -668,7 +670,7 @@ fn exec_lbm_3d(
         if budget.cancel.load(Ordering::Relaxed) {
             break;
         }
-        let batch = remaining.min(250);
+        let batch = remaining.min(50);
         last_tel = pool.install(|| engine.step(batch));
         remaining -= batch;
         history.push(HistoryRow {
@@ -759,6 +761,10 @@ fn exec_lbm_3d(
                 ));
             }
             let (acc_u, acc_v, acc_w, acc_speed, acc_rho, acc_p) = acc.as_mut().unwrap();
+            if acc_ru.is_none() {
+                acc_ru = Some(vec![0.0f32; ncur]);
+            }
+            let aru = acc_ru.as_mut().unwrap();
             for i in 0..ncur {
                 acc_u[i] += s3.u[i];
                 acc_v[i] += s3.v[i];
@@ -766,6 +772,7 @@ fn exec_lbm_3d(
                 acc_speed[i] += s3.speed[i];
                 acc_rho[i] += s3.rho[i];
                 acc_p[i] += s3.pressure[i];
+                aru[i] += s3.rho[i] * s3.u[i];
             }
             samples += 1;
             let cfg3d = engine.config();
@@ -819,6 +826,20 @@ fn exec_lbm_3d(
         };
         write_snapshot_3d_bin(&target_dir.join("snapshot_avg_3d.bin"), &avg)?;
         outputs.push("snapshot_avg_3d.bin".to_string());
+        if let Some(aru) = acc_ru.take() {
+            let inv = 1.0 / samples as f32;
+            let mut buf = Vec::with_capacity(4 + 12 + 8 + 4 * n_cells);
+            buf.extend_from_slice(b"V3M1");
+            buf.extend_from_slice(&snap.nx.to_le_bytes());
+            buf.extend_from_slice(&snap.ny.to_le_bytes());
+            buf.extend_from_slice(&snap.nz.to_le_bytes());
+            buf.extend_from_slice(&snap.step.to_le_bytes());
+            for v in aru {
+                buf.extend_from_slice(&(v * inv).to_le_bytes());
+            }
+            atomic_write(&target_dir.join("momentum_x_avg_3d.bin"), &buf)?;
+            outputs.push("momentum_x_avg_3d.bin".to_string());
+        }
         let cfg3d = engine.config();
         let cell_area_phys =
             (case.grid.ly / case.grid.ny as f64) * (case.grid.lz / case.grid.nz as f64);
@@ -1260,8 +1281,142 @@ fn cli_error_from_payload(payload: crate::contract::ErrorPayload) -> CliError {
     }
 }
 
+fn print_run_payload(
+    doc: &ResultDocument,
+    reused: bool,
+    input: &Path,
+    steps: u32,
+    target_dir: &Path,
+    json: bool,
+) -> Result<(), CliError> {
+    if json {
+        let sat = doc
+            .deliverables
+            .iter()
+            .filter(|d| d.status == "satisfied")
+            .count();
+        let not_sat = doc
+            .deliverables
+            .iter()
+            .filter(|d| d.status == "not_satisfied")
+            .count();
+        let blocked = doc
+            .deliverables
+            .iter()
+            .filter(|d| d.status == "blocked")
+            .count();
+        let checks_passed = doc.verification.checks.iter().filter(|c| c.passed).count();
+        let checks_failed = doc.verification.checks.len() - checks_passed;
+        let first_failed_check = doc
+            .verification
+            .checks
+            .iter()
+            .find(|c| !c.passed)
+            .map(|c| c.code.clone());
+        let diagnostics: Vec<&str> = doc
+            .diagnostics
+            .iter()
+            .take(8)
+            .map(|d| d.code.as_str())
+            .collect();
+        let mut next: Vec<serde_json::Value> = Vec::new();
+        if doc.verification.verdict != "converged" {
+            let next_steps = steps
+                .saturating_mul(2)
+                .max(steps.saturating_add(1))
+                .min(1_000_000);
+            next.push(serde_json::json!({
+                "cmd": format!("vortex plan {} --steps {} --json", input.display(), next_steps),
+                "why": "increase the step budget and approve a new plan"
+            }));
+            next.push(serde_json::json!({
+                "cmd": format!("vortex show {} --detail checks --json", target_dir.display()),
+                "why": "inspect failing checks and diagnostics"
+            }));
+        }
+        next.push(serde_json::json!({
+            "cmd": format!("vortex report {} --json", target_dir.display()),
+            "why": "write the deterministic run report"
+        }));
+        let stdout_summary = serde_json::json!({
+            "schema_version": "2",
+            "job_id": doc.summary.job_id,
+            "case_id": doc.summary.case_id,
+            "status": doc.summary.status,
+            "execution_outcome": doc.execution_outcome,
+            "exit_code": doc.summary.exit_code,
+            "backend": doc.summary.backend,
+            "steps_requested": doc.summary.steps_requested,
+            "steps_completed": doc.summary.steps_completed,
+            "elapsed_ms": doc.summary.elapsed_ms,
+            "steps_per_sec": doc.summary.steps_per_sec,
+            "max_speed": doc.summary.max_speed,
+            "residual": doc.summary.residual,
+            "cd": doc.summary.cd,
+            "cl": doc.summary.cl,
+            "verification_verdict": doc.verification.verdict,
+            "steady_or_oscillatory": doc.verification.steady_or_oscillatory,
+            "checks_passed": checks_passed,
+            "checks_failed": checks_failed,
+            "first_failed_check": first_failed_check,
+            "diagnostics_count": doc.diagnostics.len(),
+            "diagnostics": diagnostics,
+            "deliverables": {"satisfied": sat, "not_satisfied": not_sat, "blocked": blocked},
+            "approved": doc.provenance.as_ref().and_then(|p| p.approval.as_ref()).is_some(),
+            "reused": reused,
+            "output_dir": doc.summary.output_dir,
+            "artifacts": doc.outputs,
+            "result_file": "result.json",
+            "history_file": "history.jsonl",
+            "timed_out": doc.timed_out,
+            "next": next,
+        });
+        println!("{}", compact_json(&stdout_summary)?);
+    } else {
+        match doc.summary.status.as_str() {
+            "ok" => println!(
+                "Completed '{}' via {} in {} ms ({} steps, max_speed={:.4}, cd={:.4}, cl={:.4})",
+                doc.summary.case_id,
+                doc.summary.backend,
+                doc.summary.elapsed_ms,
+                doc.summary.steps_completed,
+                doc.summary.max_speed,
+                doc.summary.cd,
+                doc.summary.cl
+            ),
+            "diverged" => println!(
+                "Diverged '{}' via {} at step {} after {} ms (max_speed={:.4e})",
+                doc.summary.case_id,
+                doc.summary.backend,
+                doc.summary.steps_completed,
+                doc.summary.elapsed_ms,
+                doc.summary.max_speed
+            ),
+            "cancelled" => println!(
+                "Cancelled '{}' via {} at step {} after {} ms",
+                doc.summary.case_id,
+                doc.summary.backend,
+                doc.summary.steps_completed,
+                doc.summary.elapsed_ms
+            ),
+            _ => {}
+        }
+        if reused {
+            println!("Reused existing completed run (same approved plan)");
+        }
+        println!("Outputs written to {}", target_dir.display());
+    }
+    Ok(())
+}
+
 /// Entry point for `vortex run`.
 pub fn run(args: &RunArgs) -> Result<i32, CliError> {
+    let args = {
+        let mut effective = args.clone();
+        effective.json = crate::contract::json_output(effective.json);
+        effective
+    };
+    let args = &args;
     let mut input = load_input(&args.input)?;
     if let Some(analysis) = &args.analysis_override {
         input.analysis = analysis.to_ascii_lowercase();
@@ -1353,6 +1508,11 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
     });
     let prefer_gpu = prefers_gpu_for(kind, &case, budget.backend);
 
+    let deterministic_id = format!(
+        "{}-{}",
+        safe_case_token(&case.id),
+        &expected_hash[..expected_hash.len().min(12)]
+    );
     let run_id = match &args.run_id {
         Some(id) => {
             if !is_safe_run_id(id) {
@@ -1365,12 +1525,33 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
             }
             id.clone()
         }
-        None => new_run_id(&safe_case_token(&case.id)),
+        None => deterministic_id.clone(),
     };
     let target_dir = args
         .out_dir
         .clone()
         .unwrap_or_else(|| PathBuf::from("runs").join(&run_id));
+
+    // Idempotent default run: when no explicit output path or run id was
+    // given and the same plan already finished in its deterministic directory,
+    // return the existing result instead of recomputing it.
+    if !args.detach
+        && args.out_dir.is_none()
+        && args.run_id.is_none()
+        && target_dir.join("result.json").exists()
+    {
+        let doc = read_result_file(&target_dir.join("result.json"))?;
+        let same_plan = doc
+            .provenance
+            .as_ref()
+            .and_then(|p| p.approval.as_ref())
+            .map(|a| a.plan_hash == expected_hash)
+            .unwrap_or(false);
+        if same_plan {
+            print_run_payload(&doc, true, &args.input, steps, &target_dir, args.json)?;
+            return Ok(doc.summary.exit_code);
+        }
+    }
 
     prepare_output_dir(&target_dir, args.force)?;
 
@@ -1696,6 +1877,7 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         budget: budget_summary.clone(),
     };
     let doc = ResultDocument {
+        schema_version: "2".to_string(),
         summary,
         peak_rss_bytes: peak_rss,
         warnings: warnings.clone(),
@@ -1734,74 +1916,6 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         outcome.steps_completed, outcome.backend
     ));
 
-    if args.json {
-        let sat = doc
-            .deliverables
-            .iter()
-            .filter(|d| d.status == "satisfied")
-            .count();
-        let not_sat = doc
-            .deliverables
-            .iter()
-            .filter(|d| d.status == "not_satisfied")
-            .count();
-        let blocked = doc
-            .deliverables
-            .iter()
-            .filter(|d| d.status == "blocked")
-            .count();
-        let stdout_summary = serde_json::json!({
-            "job_id": doc.summary.job_id,
-            "case_id": doc.summary.case_id,
-            "status": doc.summary.status,
-            "execution_outcome": doc.execution_outcome,
-            "exit_code": doc.summary.exit_code,
-            "backend": doc.summary.backend,
-            "steps_requested": doc.summary.steps_requested,
-            "steps_completed": doc.summary.steps_completed,
-            "elapsed_ms": doc.summary.elapsed_ms,
-            "steps_per_sec": doc.summary.steps_per_sec,
-            "max_speed": doc.summary.max_speed,
-            "residual": doc.summary.residual,
-            "cd": doc.summary.cd,
-            "cl": doc.summary.cl,
-            "verification_verdict": doc.verification.verdict,
-            "steady_or_oscillatory": doc.verification.steady_or_oscillatory,
-            "diagnostics_count": doc.diagnostics.len(),
-            "deliverables": {"satisfied": sat, "not_satisfied": not_sat, "blocked": blocked},
-            "approved": doc.provenance.as_ref().and_then(|p| p.approval.as_ref()).is_some(),
-            "output_dir": doc.summary.output_dir,
-            "result_file": "result.json",
-            "history_file": "history.jsonl",
-            "timed_out": doc.timed_out,
-        });
-        println!("{}", compact_json(&stdout_summary)?);
-    } else {
-        match status {
-            "ok" => println!(
-                "Completed '{}' via {} in {} ms ({} steps, max_speed={:.4}, cd={:.4}, cl={:.4})",
-                case.id,
-                outcome.backend,
-                elapsed_ms,
-                outcome.steps_completed,
-                outcome.max_speed,
-                outcome.cd,
-                outcome.cl
-            ),
-            "diverged" => println!(
-                "Diverged '{}' via {} at step {} after {} ms (max_speed={:.4e})",
-                case.id, outcome.backend, outcome.steps_completed, elapsed_ms, outcome.max_speed
-            ),
-            "cancelled" => {
-                let why = if timed_out_flag { "timeout" } else { "signal" };
-                println!(
-                    "Cancelled '{}' via {} ({}) at step {} after {} ms",
-                    case.id, outcome.backend, why, outcome.steps_completed, elapsed_ms
-                )
-            }
-            _ => {}
-        }
-        println!("Outputs written to {}", target_dir.display());
-    }
+    print_run_payload(&doc, false, &args.input, steps, &target_dir, args.json)?;
     Ok(exit_code)
 }

@@ -46,7 +46,7 @@ fn capabilities_is_compact_and_lists_exit_codes() {
     assert!(out.status.success());
     assert_bounded(&out.stdout, "capabilities");
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["schema_version"], "1");
+    assert_eq!(v["schema_version"], "2");
     let mut codes: Vec<i64> = v["exit_codes"]
         .as_object()
         .unwrap()

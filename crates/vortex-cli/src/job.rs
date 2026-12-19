@@ -1223,7 +1223,13 @@ pub fn inspect_input(input: &Input, steps: u32) -> InspectReport {
         boundary_kinds,
         thermal: case.thermal.is_some(),
         trt: case.trt,
-        analysis: input.analysis.clone(),
+        analysis: if input.analysis == "thermal" {
+            "thermal".to_string()
+        } else if case.backend == SolverBackend::CompressibleFvm {
+            "compressible".to_string()
+        } else {
+            "lbm".to_string()
+        },
         steps,
         input: input.input_path.display().to_string(),
     }
