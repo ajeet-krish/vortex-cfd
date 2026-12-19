@@ -71,11 +71,14 @@ command.
 | Application priority | External aerodynamics, then internal flow and heat, turbomachinery, acoustics, electronics and CHT, compressible flows |
 | Validity bar | Engineering-grade trust (no formal certification) |
 | Physics scope | Harden current physics, turbulence at high Reynolds numbers, geometry and meshing, more physics, resume and checkpoint |
-| Meshing | Body-fitted mesh early, with the substantial effort accepted |
-| Turbulence route | Follow a data gate defined in this report |
+| Meshing | Body-fitted mesh early, with the substantial effort accepted; external mesher dependency accepted (Gmsh 4.15.2 available locally, invoked as an external executable, never linked) |
+| Turbulence route | Body-fitted RANS primary (k-omega SST default, Spalart-Allmaras option); LBM wall-modeled LES focused secondary track for transient, acoustics, and moving geometries; the data gate sets envelope and fallback rather than the lead |
 | Agent interface | CLI plus skill only; no MCP server, no Python SDK, no HTTP service; strongest possible CFD CLI |
-| Agent hosts | Claude Code, Codex CLI, OpenCode, generic shell agents |
+| Agent hosts | Claude Code, Codex CLI, OpenCode, generic shell agents; initial evaluation harness uses scripted budgets plus OpenCode, with Claude Code and Codex added when installed |
 | Reporting | Add a deterministic `report` command as a first-class output |
+| CI | Restore GitHub Actions; pushing to origin for this repository is allowed |
+| First implementation slice | Fix-first on the current contract (approval and correctness defects, CI, diagnostics, case schema, tests), then contract v2 and skill rewrite |
+| Reference tasks | Fresh minimal wing polar and duct loss cases authored in this repository; no dependency on the sibling studies repository |
 | Change appetite | Open to redesign; breaking the CLI contract is allowed; no external consumers to preserve |
 | Business | Solo open source, MIT |
 | Horizon | Long-term vision |
@@ -809,9 +812,13 @@ hash.
   attached external aerodynamics and fast iteration; y-plus guidance in `plan`;
   validation against NASA TMR and ERCOFTAC style cases. This is the route most
   industrial engineers expect for steady design questions.
-- **Data gate:** at month 9 to 12, decide which track leads for external
-  aerodynamics and internal flow based on measured accuracy, wall-clock time,
-  and memory on the reference laptop. Keep the other as a specialized option.
+- **Owner decision and data gate:** body-fitted RANS is the primary route for
+  external aerodynamics and internal flow, and LBM wall-modeled LES is the
+  focused secondary track for transient, aeroacoustic, and moving-geometry
+  work. At month 9 to 12, the gate compares both on identical external cases
+  to set the declared Reynolds envelope, tune confidence and tolerance, and
+  confirm the fallback route, not to reopen the lead decision without strong
+  counter-evidence.
 
 **Application priority and physics sequence**
 
@@ -1068,7 +1075,7 @@ before sweeps and reports; fail-closed geometry before body-fitted meshing.
 | G0 | Month 3 | Freeze contract v2 | CI green, 6 reference tasks meet budgets, approval fixes done |
 | G1 | Month 4 | Where to invest token effort | Eval shows retries or calls dominate -> contract and diagnostics; runtime dominates -> kernels |
 | G2 | Month 6 | Performance timebox | If wgpu path is below 2 times MLUPS gain, stop tuning and move to memory reduction and CPU layout |
-| G3 | Month 9 to 12 | Primary turbulence route | Compare body-fitted RANS and LBM WMLES on identical external cases for accuracy, time, memory on 16 GB |
+| G3 | Month 9 to 12 | Turbulence validation gate | RANS is primary by owner decision; confirm the declared Reynolds envelope, tolerances, and WMLES secondary scope with comparison data on identical external cases |
 | G4 | Month 12 | Checkpoint depth | If few reference runs are long or interrupted, keep simple checkpointing; otherwise invest in incremental details |
 | G5 | Month 12 | Body-fitted scope | If body-fitted RANS is not within 2 times reference accuracy on flat plate and airfoil, narrow scope to steady external aero before adding compressible |
 | G6 | Month 18 | Linux NVIDIA investment | Only if user demand is real; then measure wgpu Vulkan before considering CUDA |
@@ -1130,20 +1137,39 @@ a declared envelope, and recorded disclosure.
 | | Unthrottled overhead versus baseline | 0.90 to 1.13 times in docs | No regression beyond variance |
 | | Peak memory under admission estimate | Not measured | 100 percent of test runs |
 
-## 10. Open decisions for the owner
+## 10. Decision log and remaining items
 
-1. **External mesher dependency.** Body-fitted meshing early is tractable only
-   with an external mesher or pre-meshed input. Confirm that native import of
-   CGNS, Gmsh `.msh`, and SU2 mesh, with an optional separately installed Gmsh
-   executable for generation, is acceptable. The alternative is CGNS import
-   only with users supplying meshes from their own tools.
-2. **Primary external route.** The data gate decides between body-fitted RANS
-   and LBM wall-modeled LES, but you may want to state a preference now for
-   which one ships first if results are close.
-3. **Time budget and cadence.** The roadmap assumes sustained solo effort with
-   agent leverage. If the weekly time budget is small, move Phase 1 items 1.7 to
-   1.10 into a longer window and keep Phase 0 plus V&V, checkpoint, and
-   performance first.
+Resolved with the owner on 2026-12-19:
+
+1. **External mesher dependency accepted.** Native import of Gmsh `.msh` and
+   SU2 mesh first, CGNS behind an optional system dependency, and an optional
+   separately installed Gmsh executable for mesh generation. Gmsh is never
+   linked (GPL). Small mesh fixtures are generated by a committed Gmsh script
+   rather than committed as large binaries.
+2. **Turbulence route resolved.** Body-fitted RANS primary (k-omega SST
+   default, Spalart-Allmaras option) for external aerodynamics and internal
+   flow; LBM wall-modeled LES secondary for transient, aeroacoustic, and
+   moving-geometry work. The month 9 to 12 gate sets envelope and fallback.
+3. **Time budget and cadence excluded from planning.** The roadmap is ordered
+   by risk and dependency rather than by a weekly hour budget.
+4. **CI restored through GitHub Actions**, with pushing to `origin` for this
+   repository allowed.
+5. **First implementation slice is fix-first.** CI, approval and silent
+   correctness fixes, diagnostics quality, case schema, validation fixtures,
+   and tests land on the current contract before contract v2 and the skill
+   rewrite.
+6. **Reference tasks are authored fresh in this repository** as minimal wing
+   polar and duct loss cases; no dependency on the sibling studies repository.
+7. **Agent evaluation starts with scripted budgets plus OpenCode.** Claude Code
+   and Codex hosts are added to the harness when their CLIs are installed.
+
+Technical defaults recorded for implementation: public reference values are
+linked and cited rather than copied where licenses are unclear; prompt and docs
+content follows the no em dash and no double hyphen prose rule; every fix ships
+with a test and doc or schema update in the same change.
+
+Remaining items before code: approval of the Slice 1 implementation plan and
+its exact file list. No other decision is blocking.
 
 ## Appendix A: measured command outputs on this workstation
 
