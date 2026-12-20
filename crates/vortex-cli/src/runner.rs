@@ -96,6 +96,9 @@ pub fn resolve_budget(input: &Input, flags: &crate::BudgetFlags) -> Result<RunBu
     if let Some(jb) = &input.job_budget {
         apply_job_budget(&mut budget, jb)?;
     }
+    if let Some(profile) = flags.profile {
+        budget.profile = profile;
+    }
     if let Some(backend) = flags.backend {
         budget.backend = backend;
     }
@@ -1575,7 +1578,7 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         "budget: backend={} gpu_duty={:.2} batch_target_ms={} threads={} max_mem={} unthrottled={}",
         budget.backend.label(),
         budget.duty(),
-        budget.batch_target_ms,
+        budget.batch_target_ms(),
         budget_summary.effective_threads,
         format_bytes(budget_summary.max_memory_bytes),
         budget.unthrottled

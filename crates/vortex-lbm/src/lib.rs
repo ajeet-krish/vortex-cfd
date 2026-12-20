@@ -21,7 +21,7 @@ pub use adapter::{probe_adapter, AdapterProbe};
 pub use budget::{
     build_cpu_pool, duty_sleep, effective_threads, ensure_safe_global_thread_pool,
     estimate_case_resources, resolve_estimate_backend, safe_default_threads, BudgetSummary,
-    PacingState, ProgressCallback, RunBackend, RunBudget, RunSummary,
+    PacingState, ProgressCallback, RunBackend, RunBudget, RunProfile, RunSummary,
 };
 pub use config::{CaseMode, LbmConfig};
 pub use config3d::{CaseMode3D, LbmConfig3D};

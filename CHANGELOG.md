@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased (Phase 1 slices A-D, 2026-12-19)
+## Unreleased (Phase 1 slices A-E, 2026-12-19)
 
+- Explicit `workstation` scheduling profile (`--profile workstation`, `VORTEX_PROFILE`, `vortex.toml profile`, job budget `profile`): duty 1.0, 100 ms default batch target unless explicitly set, all physical CPU cores when `max_threads` is 0, no low-power adapter. Default remains `polite`; profiles change scheduling only and are recorded in plan hash, budget summary, plan next commands and capabilities. Invalid profiles are rejected as invalid budget or args.
 - `study grid <job> [--ratio F] [--steps N] [--out-root DIR] [budget flags] --json`: generates deterministic three-level grid study (coarse is the input grid, medium/fine scale each axis by ceil(grid * ratio), ratio in [1.1, 3.0], default 1.5), writes `<study>/coarse.json`, `medium.json`, `fine.json` and `sweep.json`, refuses an existing study directory, and returns the exact `sweep --plan` next command plus the `study gci` template. End-to-end test covers generation, sweep approval, execution and GCI.
 - Gmsh MSH v2 ASCII and SU2 mesh intake in `vortex-geom`: linear triangles (2D) and tetrahedra (3D), tetrahedron orientation repair counting, single-face boundary extraction, closed/outward boundary quality metrics, volume, nodes/elements; binary or unsupported formats are refused.
 - `geometry check` accepts `.stl`, `.msh` and `.su2`, reporting dimension, nodes, elements, triangles/tetrahedra, volume, orientation fixes and topology; unknown extensions return `unsupported_mesh_format`.

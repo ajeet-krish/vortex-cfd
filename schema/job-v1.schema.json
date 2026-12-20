@@ -59,6 +59,14 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "profile": {
+          "type": "string",
+          "enum": [
+            "polite",
+            "workstation"
+          ],
+          "description": "Scheduling policy: polite is the laptop default; workstation sets full GPU duty, a 100 ms batch target and all physical CPU cores when no thread count is set."
+        },
         "backend": {
           "type": "string",
           "enum": [

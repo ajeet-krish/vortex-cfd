@@ -23,6 +23,8 @@ use vortex_ir::{CaseDocument, Dimension, SolverBackend};
 pub const DEFAULT_GPU_DUTY: f32 = 0.6;
 /// Default target wall time for one submitted GPU batch.
 pub const DEFAULT_BATCH_TARGET_MS: u32 = 30;
+/// Larger GPU batch target used by the explicit workstation profile.
+pub const WORKSTATION_BATCH_TARGET_MS: u32 = 100;
 /// Default memory cap as a fraction of currently available RAM.
 pub const DEFAULT_MAX_MEMORY_FRACTION: f32 = 0.6;
 /// Hard ceiling on passes encoded into a single submit, to bound watchdog risk.
@@ -70,11 +72,42 @@ impl RunBackend {
     }
 }
 
+/// Execution policy profile. Polite is the laptop default; workstation is an
+/// explicit opt-in with full GPU duty, a larger batch target and all physical
+/// CPU cores when no thread count is set. Profiles change scheduling only and
+/// never numerical results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunProfile {
+    #[default]
+    Polite,
+    Workstation,
+}
+
+impl RunProfile {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "polite" | "default" => Some(RunProfile::Polite),
+            "workstation" | "performance" => Some(RunProfile::Workstation),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            RunProfile::Polite => "polite",
+            RunProfile::Workstation => "workstation",
+        }
+    }
+}
+
 /// Budget for one solver instance.
 #[derive(Debug, Clone)]
 pub struct RunBudget {
+    /// Scheduling policy profile.
+    pub profile: RunProfile,
     /// Fraction of wall time the GPU may be busy, in (0, 1]. Ignored when
-    /// `unthrottled` is true.
+    /// `unthrottled` is true or the profile is workstation.
     pub gpu_duty: f32,
     /// Target wall time of one GPU submission batch.
     pub batch_target_ms: u32,
@@ -95,6 +128,7 @@ pub struct RunBudget {
 impl Default for RunBudget {
     fn default() -> Self {
         Self {
+            profile: RunProfile::Polite,
             gpu_duty: DEFAULT_GPU_DUTY,
             batch_target_ms: DEFAULT_BATCH_TARGET_MS,
             max_threads: 0,
@@ -122,10 +156,22 @@ impl RunBudget {
 
     /// Effective GPU duty, clamped to a range that still makes forward progress.
     pub fn duty(&self) -> f32 {
-        if self.unthrottled {
+        if self.unthrottled || self.profile == RunProfile::Workstation {
             1.0
         } else {
             self.gpu_duty.clamp(0.05, 1.0)
+        }
+    }
+
+    /// Effective GPU batch target. The workstation profile increases the
+    /// default 30 ms batch to 100 ms unless an explicit value was configured.
+    pub fn batch_target_ms(&self) -> u32 {
+        if self.profile == RunProfile::Workstation
+            && self.batch_target_ms == DEFAULT_BATCH_TARGET_MS
+        {
+            WORKSTATION_BATCH_TARGET_MS
+        } else {
+            self.batch_target_ms
         }
     }
 
@@ -145,8 +191,19 @@ impl RunBudget {
         (available_bytes as f64 * self.max_memory_fraction.clamp(0.05, 1.0) as f64) as u64
     }
 
-    /// CPU threads to run on: explicit value, else physical cores minus one.
+    /// CPU threads to run on: explicit value; else all physical cores for the
+    /// workstation profile, or the polite quarter-of-cores cap.
     pub fn effective_threads(&self, physical_cores: Option<usize>) -> usize {
+        if self.max_threads > 0 {
+            return self.max_threads;
+        }
+        if self.profile == RunProfile::Workstation {
+            return physical_cores
+                .filter(|&c| c > 0)
+                .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get()))
+                .unwrap_or(1)
+                .max(1);
+        }
         effective_threads(self.max_threads, physical_cores)
     }
 
@@ -180,6 +237,14 @@ impl RunBudget {
             let key = key.trim();
             let value = value.trim().trim_matches('"');
             match key {
+                "profile" => {
+                    self.profile = RunProfile::parse(value).ok_or_else(|| {
+                        format!(
+                            "vortex.toml line {}: invalid profile '{value}' (use polite or workstation)",
+                            lineno + 1
+                        )
+                    })?;
+                }
                 "gpu_duty" => {
                     self.gpu_duty = value.parse::<f32>().map_err(|_| {
                         format!(
@@ -290,14 +355,20 @@ impl RunBudget {
                 format!("VORTEX_BACKEND: expected auto, cpu, gpu or low-power, got '{v}'")
             })?;
         }
+        if let Some(v) = get("VORTEX_PROFILE") {
+            self.profile = RunProfile::parse(&v).ok_or_else(|| {
+                format!("VORTEX_PROFILE: expected polite or workstation, got '{v}'")
+            })?;
+        }
         Ok(())
     }
 
     /// Summary form written to manifests and JSON results.
     pub fn summary(&self, physical_cores: Option<usize>, available_bytes: u64) -> BudgetSummary {
         BudgetSummary {
+            profile: self.profile,
             gpu_duty: self.duty(),
-            batch_target_ms: self.batch_target_ms,
+            batch_target_ms: self.batch_target_ms(),
             max_threads: self.max_threads,
             effective_threads: self.effective_threads(physical_cores),
             max_memory_fraction: self.max_memory_fraction,
@@ -322,6 +393,8 @@ fn parse_duty(value: &str) -> Result<f32, String> {
 /// Serializable snapshot of the active budget.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetSummary {
+    #[serde(default)]
+    pub profile: RunProfile,
     pub gpu_duty: f32,
     pub batch_target_ms: u32,
     pub max_threads: usize,
@@ -672,6 +745,46 @@ mod tests {
         assert_eq!(RunBudget::unthrottled().duty(), 1.0);
         assert!(!RunBudget::unthrottled().wants_low_power_adapter());
         assert!(RunBudget::default().wants_low_power_adapter());
+    }
+
+    #[test]
+    fn workstation_profile_changes_policy_not_defaults() {
+        let mut budget = RunBudget::default();
+        assert_eq!(budget.profile, RunProfile::Polite);
+        assert!((budget.duty() - 0.6).abs() < 1e-6);
+        assert_eq!(budget.batch_target_ms(), 30);
+        assert_eq!(budget.effective_threads(Some(10)), 2);
+
+        budget.profile = RunProfile::Workstation;
+        assert_eq!(budget.duty(), 1.0);
+        assert_eq!(budget.batch_target_ms(), 100);
+        assert_eq!(budget.effective_threads(Some(10)), 10);
+        assert!(!budget.wants_low_power_adapter());
+
+        budget.max_threads = 3;
+        assert_eq!(budget.effective_threads(Some(10)), 3);
+        budget.batch_target_ms = 50;
+        assert_eq!(budget.batch_target_ms(), 50);
+
+        let summary = budget.summary(Some(10), 1000);
+        assert_eq!(summary.profile, RunProfile::Workstation);
+        assert_eq!(summary.gpu_duty, 1.0);
+        assert_eq!(summary.batch_target_ms, 50);
+        assert_eq!(summary.effective_threads, 3);
+
+        let mut parsed = RunBudget::default();
+        parsed.apply_toml("profile = \"workstation\"\n").unwrap();
+        assert_eq!(parsed.profile, RunProfile::Workstation);
+        parsed
+            .apply_env(|k| (k == "VORTEX_PROFILE").then(|| "polite".to_string()))
+            .unwrap();
+        assert_eq!(parsed.profile, RunProfile::Polite);
+        assert!(RunBudget::default()
+            .apply_env(|k| (k == "VORTEX_PROFILE").then(|| "turbo".to_string()))
+            .is_err());
+        assert!(RunBudget::default()
+            .apply_toml("profile = \"turbo\"\n")
+            .is_err());
     }
 
     #[test]

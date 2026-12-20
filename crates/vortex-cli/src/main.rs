@@ -23,7 +23,7 @@ use vortex_ir::{
 use vortex_lbm::thermal::ThermalSnapshot2D;
 use vortex_lbm::{
     extract_surface_3d, probe_adapter, BudgetSummary, CpuLbmSolver, CpuLbmSolver3D, LbmConfig,
-    LbmConfig3D, LbmEngine3D, RunBackend, RunBudget,
+    LbmConfig3D, LbmEngine3D, RunBackend, RunBudget, RunProfile,
 };
 
 use contract::{
@@ -38,6 +38,7 @@ use resources::{probe_system, process_alive, SystemResources};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 struct BudgetFlags {
+    profile: Option<RunProfile>,
     backend: Option<RunBackend>,
     gpu_duty: Option<f32>,
     batch_target_ms: Option<u32>,
@@ -293,9 +294,9 @@ INPUT:
   case.json  legacy case accepted anywhere a job is accepted
 
 RUN FLAGS:
-  --steps N --out DIR --avg-from N --json --force --detach --wait
-  --timeout-secs N --backend auto|cpu|gpu|low-power --gpu-duty F
-  --batch-target-ms N --threads N --unthrottled --max-mem BYTES|N%
+  --profile polite|workstation --steps N --out DIR --avg-from N --json
+  --force --detach --wait --timeout-secs N --backend auto|cpu|gpu|low-power
+  --gpu-duty F --batch-target-ms N --threads N --unthrottled --max-mem BYTES|N%
 
 EXIT CODES:
   0 ok, 1 error, 2 invalid input, 3 diverged, 4 resource refused, 5 cancelled
@@ -316,6 +317,16 @@ fn parse_budget_flag(
     budget: &mut BudgetFlags,
 ) -> Result<bool, String> {
     match flag {
+        "--profile" => {
+            let value = iter
+                .next()
+                .ok_or_else(|| "--profile requires polite|workstation".to_string())?;
+            budget.profile = Some(
+                RunProfile::parse(&value)
+                    .ok_or_else(|| format!("invalid --profile value: {value}"))?,
+            );
+            Ok(true)
+        }
         "--cpu" => {
             budget.backend = Some(RunBackend::Cpu);
             Ok(true)
@@ -1619,6 +1630,9 @@ fn cmd_plan(args: &PlanArgs) -> Result<i32, CliError> {
         if args.allow_outside_envelope {
             cmd.push_str(" --allow-outside-envelope");
         }
+        if let Some(profile) = args.budget.profile {
+            cmd.push_str(&format!(" --profile {}", profile.label()));
+        }
         if let Some(backend) = args.budget.backend {
             cmd.push_str(&format!(" --backend {}", backend.label()));
         }
@@ -1893,14 +1907,14 @@ fn command_help(name: &str) -> Option<serde_json::Value> {
             "output": ["valid", "errors", "warnings", "grid", "cells", "analysis", "next"]
         }),
         "plan" => serde_json::json!({
-            "usage": "vortex plan <input> [--force] [--steps N] [--out DIR] [--allow-outside-envelope] [budget flags] [--json]",
-            "flags": ["--force", "--out", "--steps", "--avg-from", "--timeout-secs", "--backend", "--gpu-duty", "--threads", "--unthrottled", "--max-mem", "--allow-outside-envelope", "--json"],
+            "usage": "vortex plan <input> [--force] [--steps N] [--out DIR] [--profile polite|workstation] [--allow-outside-envelope] [budget flags] [--json]",
+            "flags": ["--force", "--out", "--steps", "--avg-from", "--timeout-secs", "--profile", "--backend", "--gpu-duty", "--threads", "--unthrottled", "--max-mem", "--allow-outside-envelope", "--json"],
             "examples": ["vortex plan job.json --json", "vortex plan job.json --out runs/my_run --force --json"],
             "output": ["verdict", "plan_hash", "grid", "steps", "force", "estimate", "envelope", "assumptions", "warnings", "next"]
         }),
         "run" => serde_json::json!({
-            "usage": "vortex run <input> --approve <plan_hash> [--out DIR] [--force] [--detach] [--wait] [--timeout-secs N] [budget flags] [--json]",
-            "flags": ["--approve", "--out", "--force", "--detach", "--wait", "--timeout-secs", "--run-id", "--steps", "--avg-from", "--allow-outside-envelope", "--json"],
+            "usage": "vortex run <input> --approve <plan_hash> [--out DIR] [--force] [--detach] [--wait] [--timeout-secs N] [--profile polite|workstation] [budget flags] [--json]",
+            "flags": ["--approve", "--out", "--force", "--detach", "--wait", "--timeout-secs", "--run-id", "--steps", "--avg-from", "--profile", "--allow-outside-envelope", "--json"],
             "examples": ["vortex run job.json --approve <plan_hash> --json"],
             "output": ["job_id", "status", "execution_outcome", "verification_verdict", "checks_passed", "checks_failed", "first_failed_check", "diagnostics", "artifacts", "next"]
         }),
@@ -2444,6 +2458,7 @@ fn cmd_study_grid(
         "steps": steps,
         "grids": grids.iter().map(|(_, g)| g).collect::<Vec<_>>(),
         "budget": {
+            "profile": budget.profile.label(),
             "backend": budget.backend.label(),
             "duty": budget.duty(),
             "max_threads": budget.max_threads,
@@ -2587,7 +2602,8 @@ fn cmd_capabilities() -> Result<i32, CliError> {
         },
         "approval": {"required": true, "plan_hash_field": "plan_hash", "flag": "--approve", "outside_override_flag": "--allow-outside-envelope"},
         "artifacts": "runs/<run_id>/{job.json,result.json,manifest.json,history.jsonl,logs/solver.log,report.md,plots/}",
-        "budget_defaults": {"gpu_duty": 0.6, "batch_target_ms": 30, "cpu_threads": "quarter of cores clamped 1..4", "max_memory_fraction": 0.6},
+        "profiles": ["polite", "workstation"],
+        "budget_defaults": {"profile": "polite", "gpu_duty": 0.6, "batch_target_ms": 30, "cpu_threads": "quarter of cores clamped 1..4", "max_memory_fraction": 0.6},
         "runtime_limits": {"resume_supported": false, "eta": "best effort or unknown", "steps_max": 1000000}
     });
     println!("{}", compact_json(&payload)?);
@@ -2757,6 +2773,7 @@ fn append_job_budget_args(cmd: &mut process::Command, budget: &JobBudget) {
 
 fn budget_flags_from_job_budget(b: &JobBudget) -> BudgetFlags {
     BudgetFlags {
+        profile: b.profile.as_deref().and_then(RunProfile::parse),
         backend: b.backend.as_deref().and_then(RunBackend::parse),
         gpu_duty: b.gpu_duty,
         batch_target_ms: b.batch_target_ms,

@@ -8,15 +8,33 @@ lock, and the before/after measurements on the reference Apple M5 MacBook Pro
 
 | Setting | Default | Env var | vortex.toml key |
 | :--- | :--- | :--- | :--- |
+| Profile | `polite` | `VORTEX_PROFILE` | `profile` |
 | GPU duty cycle | 0.60 (60 percent busy) | `VORTEX_GPU_DUTY` | `gpu_duty` |
 | Batch target | 30 ms | `VORTEX_BATCH_MS` | `batch_target_ms` |
 | CPU threads | a quarter of the cores clamped 1 to 4 (2 of 10) | `VORTEX_THREADS` | `max_threads` |
 | Memory cap | 60 percent of available RAM | `VORTEX_MAX_MEM` (`60%` or bytes) | `max_memory_fraction`, `max_memory_bytes` |
 | Backend | auto (CPU for 2D LBM, GPU for 3D LBM) | `VORTEX_BACKEND` | `backend` |
 
+## Workstation profile
+
+The default `polite` profile is unchanged for shared laptops. Industrial
+users opt in explicitly with `--profile workstation` (or job budget
+`"profile": "workstation"`, `VORTEX_PROFILE=workstation`, or
+`profile = "workstation"` in `vortex.toml`):
+
+- GPU duty 1.0 and no pacing sleep; high-performance adapter when available.
+- Default GPU batch target 100 ms unless `--batch-target-ms` is set.
+- All physical CPU cores when no thread count is set; `--threads N` still
+  wins.
+- The profile is a scheduling policy only: snapshots remain byte-identical
+  across profiles and duty cycles. It is recorded in the plan hash, budget
+  summary, plan output and result provenance, so switching profiles requires
+  a new approval.
+
 Precedence: built-in defaults, then `./vortex.toml` if present, then `VORTEX_*`
 environment variables, then job.json `budget` overrides, then CLI flags
-(`--backend`, `--gpu-duty`, `--threads`, `--unthrottled`, `--max-mem`).
+(`--profile`, `--backend`, `--gpu-duty`, `--threads`, `--unthrottled`,
+`--max-mem`).
 `--unthrottled` sets duty to 1.0 and requests the high-performance adapter;
 the default polite mode requests the low-power adapter.
 

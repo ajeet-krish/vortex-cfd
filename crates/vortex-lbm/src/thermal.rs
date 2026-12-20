@@ -825,7 +825,7 @@ impl GpuThermalSolver2D {
             };
         let bg_a_to_b = make_bg("thermal2d-a-to-b", &f_a, &f_b, &g_a, &g_b);
         let bg_b_to_a = make_bg("thermal2d-b-to-a", &f_b, &f_a, &g_b, &g_a);
-        let pacing = PacingState::new(budget.duty(), budget.batch_target_ms);
+        let pacing = PacingState::new(budget.duty(), budget.batch_target_ms());
         Some(Self {
             config,
             step: 0,
@@ -853,7 +853,7 @@ impl GpuThermalSolver2D {
 
     /// Replace the run budget. Resets the measured batch size.
     pub fn set_budget(&mut self, budget: RunBudget) {
-        self.pacing = PacingState::new(budget.duty(), budget.batch_target_ms);
+        self.pacing = PacingState::new(budget.duty(), budget.batch_target_ms());
         self.budget = budget;
     }
 

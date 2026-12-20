@@ -513,7 +513,7 @@ impl GpuLbmSolver3D {
             None
         };
 
-        let pacing = PacingState::new(budget.duty(), budget.batch_target_ms);
+        let pacing = PacingState::new(budget.duty(), budget.batch_target_ms());
         Some(Self {
             config,
             step: 0,
@@ -542,7 +542,7 @@ impl GpuLbmSolver3D {
 
     /// Replace the run budget. Resets the measured batch size.
     pub fn set_budget(&mut self, budget: RunBudget) {
-        self.pacing = PacingState::new(budget.duty(), budget.batch_target_ms);
+        self.pacing = PacingState::new(budget.duty(), budget.batch_target_ms());
         self.budget = budget;
     }
 

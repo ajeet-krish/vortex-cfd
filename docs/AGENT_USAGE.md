@@ -193,6 +193,7 @@ memory cap = 60 percent of available RAM, backend auto (CPU for 2D LBM, GPU for
 
 | Flag | Effect |
 | :--- | :--- |
+| `--profile polite\|workstation` | scheduling profile; workstation sets duty 1.0, 100 ms batch default and all physical cores |
 | `--unthrottled` | duty 1.0, high-performance adapter, no pacing sleeps |
 | `--gpu-duty F` | busy fraction in [0.05, 1.0] |
 | `--batch-target-ms N` | target wall time of one GPU submission batch (1 to 1000) |
@@ -201,8 +202,9 @@ memory cap = 60 percent of available RAM, backend auto (CPU for 2D LBM, GPU for
 | `--max-mem 2G` or `--max-mem 60%` | explicit memory cap |
 | `--wait` | wait for the per-user GPU lock instead of failing fast |
 
-Configuration also comes from `./vortex.toml` and `VORTEX_GPU_DUTY`,
-`VORTEX_BATCH_MS`, `VORTEX_THREADS`, `VORTEX_MAX_MEM`, `VORTEX_BACKEND`.
+Configuration also comes from `./vortex.toml` and `VORTEX_PROFILE`,
+`VORTEX_GPU_DUTY`, `VORTEX_BATCH_MS`, `VORTEX_THREADS`, `VORTEX_MAX_MEM`,
+`VORTEX_BACKEND`.
 Precedence: defaults, vortex.toml, env, job budget, CLI flags.
 
 ## Status and verify (from disk)

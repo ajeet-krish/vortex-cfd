@@ -814,6 +814,7 @@ pub fn write_history_plots(history: &[HistoryRow], target_dir: &Path) -> Vec<Plo
 #[derive(Debug, Serialize)]
 pub struct PlanSpec {
     pub schema_version: String,
+    pub profile: String,
     pub case_hash: String,
     pub analysis: String,
     pub steps: u32,
@@ -847,6 +848,7 @@ pub fn build_plan_spec(
 ) -> PlanSpec {
     PlanSpec {
         schema_version: "1".to_string(),
+        profile: budget.profile.label().to_string(),
         case_hash: case_hash(case),
         analysis: analysis.to_string(),
         steps,
@@ -855,7 +857,7 @@ pub fn build_plan_spec(
         output_dir: out_dir.map(|p| p.display().to_string()),
         backend: budget.backend.label().to_string(),
         gpu_duty: budget.duty(),
-        batch_target_ms: budget.batch_target_ms,
+        batch_target_ms: budget.batch_target_ms(),
         max_threads: budget.max_threads,
         max_memory_fraction: budget.max_memory_fraction,
         max_memory_bytes: budget.max_memory_bytes,

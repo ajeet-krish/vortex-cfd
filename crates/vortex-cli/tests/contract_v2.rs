@@ -389,6 +389,40 @@ fn default_run_is_deterministic_and_reuses_same_plan() {
 }
 
 #[test]
+fn workstation_profile_changes_plan_policy_and_hash() {
+    let dir = temp_dir("profile");
+    let out = dir.join("run1");
+    let case = case_path("2d_cavity_re100.json");
+    let (polite, polite_hash) = run_plan_hash(&case, &out, &[]);
+    assert_eq!(polite["budget"]["profile"], "polite");
+    assert!((polite["budget"]["gpu_duty"].as_f64().unwrap() - 0.6).abs() < 0.01);
+    assert_eq!(polite["budget"]["batch_target_ms"], 30);
+
+    let (work, work_hash) = run_plan_hash(&case, &out, &["--profile", "workstation"]);
+    assert_eq!(work["budget"]["profile"], "workstation");
+    assert_eq!(work["budget"]["gpu_duty"], 1.0);
+    assert_eq!(work["budget"]["batch_target_ms"], 100);
+    assert_ne!(polite_hash, work_hash);
+    assert!(
+        work["budget"]["effective_threads"].as_u64().unwrap()
+            >= polite["budget"]["effective_threads"].as_u64().unwrap()
+    );
+    let next = work["next"][0]["cmd"].as_str().unwrap();
+    assert!(next.contains("--profile workstation"), "{next}");
+
+    let bad = vortex()
+        .args(["plan"])
+        .arg(&case)
+        .args(["--profile", "turbo", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    let b: Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(b["error"]["code"], "invalid_args");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn geometry_bench_resume_and_sweep_alias() {
     let dir = temp_dir("misc");
     let stl = dir.join("cube.stl");

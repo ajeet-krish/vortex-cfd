@@ -30,6 +30,8 @@ pub enum CaseRef {
 #[serde(deny_unknown_fields)]
 pub struct JobBudget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_duty: Option<f32>,
@@ -48,9 +50,10 @@ pub struct JobBudget {
 impl JobBudget {
     pub fn from_run_budget(budget: &RunBudget) -> Self {
         Self {
+            profile: Some(budget.profile.label().to_string()),
             backend: Some(budget.backend.label().to_string()),
             gpu_duty: Some(budget.duty()),
-            batch_target_ms: Some(budget.batch_target_ms),
+            batch_target_ms: Some(budget.batch_target_ms()),
             max_threads: if budget.max_threads > 0 {
                 Some(budget.max_threads)
             } else {
@@ -272,6 +275,16 @@ pub fn load_input(path: &Path) -> Result<Input, CliError> {
 /// Apply job-file budget overrides to a budget already resolved from
 /// defaults, `vortex.toml` and environment.
 pub fn apply_job_budget(budget: &mut RunBudget, overrides: &JobBudget) -> Result<(), CliError> {
+    if let Some(profile) = &overrides.profile {
+        budget.profile = vortex_lbm::RunProfile::parse(profile).ok_or_else(|| {
+            CliError::invalid_with(
+                "invalid_budget",
+                format!("invalid profile '{profile}'"),
+                Some("budget.profile"),
+                Some("use polite or workstation".to_string()),
+            )
+        })?;
+    }
     if let Some(backend) = &overrides.backend {
         budget.backend = RunBackend::parse(backend).ok_or_else(|| {
             CliError::invalid_with(

@@ -283,7 +283,7 @@ impl GpuLbmSolver {
         let bind_group_a_to_b = make_bg("bg-a-to-b", &f_a, &f_b);
         let bind_group_b_to_a = make_bg("bg-b-to-a", &f_b, &f_a);
 
-        let pacing = PacingState::new(budget.duty(), budget.batch_target_ms);
+        let pacing = PacingState::new(budget.duty(), budget.batch_target_ms());
         Some(Self {
             config,
             step: 0,
@@ -311,7 +311,7 @@ impl GpuLbmSolver {
 
     /// Replace the run budget. Resets the measured batch size.
     pub fn set_budget(&mut self, budget: RunBudget) {
-        self.pacing = PacingState::new(budget.duty(), budget.batch_target_ms);
+        self.pacing = PacingState::new(budget.duty(), budget.batch_target_ms());
         self.budget = budget;
     }
 
