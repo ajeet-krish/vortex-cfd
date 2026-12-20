@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased (Phase 1 slices A-E, 2026-12-19)
+## Unreleased (Phase 1 slices A-F, 2026-12-19)
 
+- Result artifacts now list path, bytes, SHA-256 and kind (json, vtk, binary, plot, jsonl, log) in `result.json`; 3D runs write `fields.json` metadata for `snapshot_3d.bin` (format V3D1, dtype, shape, index order, field list, solid offset, units).
+- `show --artifact PATH` returns artifact metadata and checksum (computed on demand for older runs); `show --field NAME` reports snapshot field count, finite count, min, max, mean and rms; missing artifacts and fields return registered `artifact_not_found` and `field_not_found`.
+- `sweep <manifest> --compare --json` tabulates completed sweep/job results without rerunning (run id, outcome, verdict, residual, cd, cl, steps, elapsed, backend) plus counts of converged, not_converged, indeterminate, failed_checks and missing rows.
 - Explicit `workstation` scheduling profile (`--profile workstation`, `VORTEX_PROFILE`, `vortex.toml profile`, job budget `profile`): duty 1.0, 100 ms default batch target unless explicitly set, all physical CPU cores when `max_threads` is 0, no low-power adapter. Default remains `polite`; profiles change scheduling only and are recorded in plan hash, budget summary, plan next commands and capabilities. Invalid profiles are rejected as invalid budget or args.
 - `study grid <job> [--ratio F] [--steps N] [--out-root DIR] [budget flags] --json`: generates deterministic three-level grid study (coarse is the input grid, medium/fine scale each axis by ceil(grid * ratio), ratio in [1.1, 3.0], default 1.5), writes `<study>/coarse.json`, `medium.json`, `fine.json` and `sweep.json`, refuses an existing study directory, and returns the exact `sweep --plan` next command plus the `study gci` template. End-to-end test covers generation, sweep approval, execution and GCI.
 - Gmsh MSH v2 ASCII and SU2 mesh intake in `vortex-geom`: linear triangles (2D) and tetrahedra (3D), tetrahedron orientation repair counting, single-face boundary extraction, closed/outward boundary quality metrics, volume, nodes/elements; binary or unsupported formats are refused.

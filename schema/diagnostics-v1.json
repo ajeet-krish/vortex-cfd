@@ -24,6 +24,17 @@
       "exit_code": 4
     },
     {
+      "code": "artifact_not_found",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "artifact path was not found in the run directory",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "list artifacts with vortex show <run> --detail artifacts --json and pass a relative path from that list",
+      "exit_code": 2
+    },
+    {
       "code": "backend_declined",
       "kind": "warning",
       "severity": "warning",
@@ -117,6 +128,17 @@
       "message_template": "grid has zero cells",
       "evidence_fields": [],
       "suggested_action": "set case.grid nx, ny (and nz for 3D) to positive values",
+      "exit_code": 2
+    },
+    {
+      "code": "field_not_found",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "snapshot field is not available in the JSON snapshot",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "pass a field name present in snapshot.json or snapshot_3d.json; rerun the error to see available snapshot keys",
       "exit_code": 2
     },
     {

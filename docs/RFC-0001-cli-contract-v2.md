@@ -129,9 +129,8 @@ Implemented in the contract v2 slice:
 
 Deferred from this RFC to later slices:
 
-- `show` artifact-by-name and field statistics projections (currently
-  `--detail artifacts` lists every artifact with sizes).
-- Sweep compare table; grid study generation and GCI analysis shipped in Phase 1 slices B and D.
+- Streaming VTK XML output option; current VTK is ASCII below 150k cells in 3D.
+- `show` artifact/field projections, sweep compare table, grid study generation and GCI analysis shipped in Phase 1 slices B, D and F.
 - Full structured `next` derivation for every error code (currently derived
   from the hint when it contains a quoted vortex command).
 - Removing deprecated aliases after the one-release transition.

@@ -167,6 +167,7 @@ enum Command {
         wait_lock: bool,
         force: bool,
         plan: bool,
+        compare: bool,
     },
     Clean {
         dir: Option<PathBuf>,
@@ -182,6 +183,8 @@ enum Command {
         target: String,
         json: bool,
         detail: String,
+        artifact: Option<String>,
+        field: Option<String>,
     },
     Report {
         target: String,
@@ -652,9 +655,23 @@ where
                 .ok_or_else(|| "missing <run_id|path> for show".to_string())?;
             let mut json = false;
             let mut detail = "compact".to_string();
+            let mut artifact = None;
+            let mut field = None;
             while let Some(flag) = iter.next() {
                 match flag.as_str() {
                     "--json" => json = true,
+                    "--artifact" => {
+                        let value = iter.next().ok_or_else(|| {
+                            "--artifact requires a relative artifact path".to_string()
+                        })?;
+                        artifact = Some(value);
+                    }
+                    "--field" => {
+                        let value = iter
+                            .next()
+                            .ok_or_else(|| "--field requires a snapshot field name".to_string())?;
+                        field = Some(value);
+                    }
                     "--detail" => {
                         let value = iter.next().ok_or_else(|| {
                             "--detail requires compact|checks|full|history|artifacts".to_string()
@@ -673,6 +690,8 @@ where
                 target,
                 json,
                 detail,
+                artifact,
+                field,
             })
         }
         "report" => {
@@ -734,6 +753,7 @@ where
             let mut wait_lock = false;
             let mut force = false;
             let mut plan = false;
+            let mut compare = false;
             while let Some(flag) = iter.next() {
                 match flag.as_str() {
                     "--json" => json = true,
@@ -746,6 +766,7 @@ where
                     "--wait" => wait_lock = true,
                     "--force" => force = true,
                     "--plan" => plan = true,
+                    "--compare" => compare = true,
                     other => return Err(format!("unknown flag for batch: {other}")),
                 }
             }
@@ -756,6 +777,7 @@ where
                 wait_lock,
                 force,
                 plan,
+                compare,
             })
         }
         "geometry" => {
@@ -1919,16 +1941,16 @@ fn command_help(name: &str) -> Option<serde_json::Value> {
             "output": ["job_id", "status", "execution_outcome", "verification_verdict", "checks_passed", "checks_failed", "first_failed_check", "diagnostics", "artifacts", "next"]
         }),
         "show" => serde_json::json!({
-            "usage": "vortex show <run_id|path> [--detail compact|checks|full|history|artifacts] [--json]",
-            "flags": ["--detail", "--json"],
-            "examples": ["vortex show runs/<run_id> --json", "vortex show runs/<run_id> --detail checks --json"],
-            "output": ["phase", "steps_completed", "steps_requested", "verification_verdict", "first_failed_check", "diagnostics", "artifacts", "eta", "next"]
+            "usage": "vortex show <run_id|path> [--detail compact|checks|full|history|artifacts] [--artifact PATH] [--field NAME] [--json]",
+            "flags": ["--detail", "--artifact", "--field", "--json"],
+            "examples": ["vortex show runs/<run_id> --json", "vortex show runs/<run_id> --detail checks --json", "vortex show runs/<run_id> --artifact snapshot.json --json", "vortex show runs/<run_id> --field speed --json"],
+            "output": ["phase", "steps_completed", "steps_requested", "verification_verdict", "first_failed_check", "diagnostics", "artifacts", "eta", "next", "artifact{path,bytes,sha256,kind}", "field{count,finite,min,max,mean,rms}"]
         }),
         "sweep" => serde_json::json!({
-            "usage": "vortex sweep <sweep.json> [--plan] [--out-root DIR] [--force] [--wait] [--json]",
-            "flags": ["--plan", "--out-root", "--force", "--wait", "--json"],
-            "examples": ["vortex sweep batch.json --plan --json", "vortex sweep batch.json --json"],
-            "output": ["batch_id", "jobs", "approvals", "ok", "failed", "skipped", "events_file"]
+            "usage": "vortex sweep <sweep.json> [--plan|--compare] [--out-root DIR] [--force] [--wait] [--json]",
+            "flags": ["--plan", "--compare", "--out-root", "--force", "--wait", "--json"],
+            "examples": ["vortex sweep batch.json --plan --json", "vortex sweep batch.json --json", "vortex sweep batch.json --compare --json"],
+            "output": ["batch_id", "jobs", "approvals", "ok", "failed", "skipped", "events_file", "rows", "summary{rows,converged,not_converged,indeterminate,failed_checks,missing}"]
         }),
         "report" => serde_json::json!({
             "usage": "vortex report <run_id|path> [--out FILE_OR_DIR] [--json]",
@@ -2584,7 +2606,7 @@ fn cmd_capabilities() -> Result<i32, CliError> {
             "check <input> [--json]", "plan <input> [--force] --json",
             "run <input> --approve <plan_hash> --json",
             "show <run_id|path> [--detail compact|checks|full|history|artifacts] --json",
-            "sweep <sweep.json> [--plan] --json", "report <run_id|path> [--out FILE] --json",
+            "sweep <sweep.json> [--plan|--compare] --json", "report <run_id|path> [--out FILE] --json",
             "geometry check <mesh.stl|.msh|.su2> [--cell-size F] --json", "bench --json", "help <command> --json",
             "resume <run_id> --json", "study gci <coarse> <medium> <fine> [--metric M] --json",
             "study grid <job> [--ratio F] --json", "clean --keep N --yes --json", "new <preset> <out.json>"
@@ -2872,12 +2894,88 @@ fn cmd_batch(
     wait_lock: bool,
     force: bool,
     plan: bool,
+    compare: bool,
 ) -> Result<i32, CliError> {
     let json = json_output(json);
     let (manifest, job_paths) = load_batch(manifest_path)?;
     let out_root = out_root.unwrap_or_else(|| PathBuf::from("runs"));
     let batch_id = deterministic_batch_id(&manifest, &out_root)?;
     let planned = plan_batch_jobs(&manifest, &job_paths, &out_root, &batch_id, force)?;
+    if compare {
+        let mut rows: Vec<serde_json::Value> = Vec::new();
+        for job in &planned {
+            let result_path = job.job_out.join("result.json");
+            match read_result_file(&result_path) {
+                Ok(doc) => rows.push(serde_json::json!({
+                    "index": job.index,
+                    "job": job.job_path.display().to_string(),
+                    "run_id": doc.summary.job_id,
+                    "case_id": doc.summary.case_id,
+                    "execution_outcome": doc.execution_outcome,
+                    "verification_verdict": doc.verification.verdict,
+                    "residual": doc.summary.residual,
+                    "cd": doc.summary.cd,
+                    "cl": doc.summary.cl,
+                    "steps_completed": doc.summary.steps_completed,
+                    "elapsed_ms": doc.summary.elapsed_ms,
+                    "backend": doc.summary.backend,
+                })),
+                Err(_) => rows.push(serde_json::json!({
+                    "index": job.index,
+                    "job": job.job_path.display().to_string(),
+                    "run_id": serde_json::Value::Null,
+                    "verification_verdict": "missing",
+                    "missing": true,
+                })),
+            }
+        }
+        let count = |verdict: &str| {
+            rows.iter()
+                .filter(|r| r["verification_verdict"] == verdict)
+                .count()
+        };
+        let summary = serde_json::json!({
+            "rows": rows.len(),
+            "converged": count("converged"),
+            "not_converged": count("not_converged"),
+            "indeterminate": count("indeterminate"),
+            "failed_checks": count("failed_checks"),
+            "missing": rows.iter().filter(|r| r["missing"] == true).count(),
+        });
+        let payload = serde_json::json!({
+            "schema_version": "2",
+            "type": "sweep_compare",
+            "batch_id": batch_id,
+            "out_root": out_root.display().to_string(),
+            "rows": rows,
+            "summary": summary,
+        });
+        if json {
+            println!("{}", compact_json(&payload)?);
+        } else {
+            for r in &rows {
+                println!(
+                    "[{}] {} verdict={} residual={} cd={} cl={}",
+                    r["index"],
+                    r["job"].as_str().unwrap_or(""),
+                    r["verification_verdict"].as_str().unwrap_or(""),
+                    r["residual"],
+                    r["cd"],
+                    r["cl"]
+                );
+            }
+            println!(
+                "rows {} converged {} not_converged {} indeterminate {} failed_checks {} missing {}",
+                summary["rows"],
+                summary["converged"],
+                summary["not_converged"],
+                summary["indeterminate"],
+                summary["failed_checks"],
+                summary["missing"]
+            );
+        }
+        return Ok(EXIT_OK);
+    }
     if plan {
         let jobs: Vec<serde_json::Value> = planned
             .iter()
@@ -3652,15 +3750,21 @@ fn latest_progress_step(log_path: &Path) -> Option<u64> {
     last
 }
 
-fn cmd_show(target: &str, json: bool, detail: &str) -> Result<i32, CliError> {
+fn cmd_show(
+    target: &str,
+    json: bool,
+    detail: &str,
+    artifact: Option<&str>,
+    field: Option<&str>,
+) -> Result<i32, CliError> {
     let json = json_output(json);
-    cmd_show_full(target, json, detail, None)
+    cmd_show_full(target, json, detail, None, artifact, field)
 }
 
 fn cmd_status(target: &str, json: bool, verify: bool) -> Result<i32, CliError> {
     let json = json_output(json);
     let query = if verify { "verify" } else { "status" };
-    cmd_show_full(target, json, "compact", Some(query))
+    cmd_show_full(target, json, "compact", Some(query), None, None)
 }
 
 fn list_run_files(dir: &Path) -> Vec<serde_json::Value> {
@@ -3701,9 +3805,167 @@ fn cmd_show_full(
     json: bool,
     detail: &str,
     query: Option<&str>,
+    artifact_name: Option<&str>,
+    field_name: Option<&str>,
 ) -> Result<i32, CliError> {
     let dir = find_run_dir(target)?;
     let result_path = dir.join("result.json");
+    if artifact_name.is_some() || field_name.is_some() {
+        if !result_path.exists() {
+            return Err(CliError::invalid_with(
+                "result_not_found",
+                format!("no result.json in {}", dir.display()),
+                Some("target"),
+                Some("wait for the run to finish, then retry show".to_string()),
+            ));
+        }
+        let doc = read_result_file(&result_path)?;
+        if let Some(name) = artifact_name {
+            if name.contains("..") || Path::new(name).is_absolute() {
+                return Err(CliError::invalid_with(
+                    "artifact_not_found",
+                    format!("artifact '{name}' is not a relative path inside the run"),
+                    Some("artifact"),
+                    Some(
+                        "pass a path listed by `vortex show <run> --detail artifacts --json`"
+                            .to_string(),
+                    ),
+                ));
+            }
+            let record = doc
+                .artifacts
+                .iter()
+                .find(|a| a.path == name || a.path.ends_with(name))
+                .cloned();
+            let artifact = match record {
+                Some(r) => r,
+                None => {
+                    let path = dir.join(name);
+                    if !path.is_file() {
+                        return Err(CliError::invalid_with(
+                            "artifact_not_found",
+                            format!("artifact '{name}' not found in {}", dir.display()),
+                            Some("artifact"),
+                            Some(
+                                "list artifacts with `vortex show <run> --detail artifacts --json`"
+                                    .to_string(),
+                            ),
+                        ));
+                    }
+                    let meta = fs::metadata(&path)
+                        .map_err(|e| CliError::Other(format!("failed to stat artifact: {e}")))?;
+                    let sha256 = runner::sha256_file(&path).map_err(|e| {
+                        CliError::Other(format!("failed to checksum artifact: {e}"))
+                    })?;
+                    crate::contract::ArtifactRecord {
+                        path: name.to_string(),
+                        bytes: meta.len(),
+                        sha256,
+                        kind: runner::artifact_kind(name).to_string(),
+                    }
+                }
+            };
+            let payload = serde_json::json!({
+                "schema_version": "2",
+                "run_id": doc.summary.job_id,
+                "artifact": artifact,
+            });
+            if json {
+                println!("{}", compact_json(&payload)?);
+            } else {
+                println!(
+                    "artifact {}: {} bytes, {}, sha256 {}",
+                    artifact.path, artifact.bytes, artifact.kind, artifact.sha256
+                );
+            }
+            return Ok(EXIT_OK);
+        }
+        let field = field_name.unwrap_or("");
+        let candidates = ["snapshot_3d.json", "snapshot.json"];
+        let source = candidates
+            .iter()
+            .map(|n| dir.join(n))
+            .find(|p| p.is_file())
+            .ok_or_else(|| {
+                CliError::invalid_with(
+                    "field_not_found",
+                    "no snapshot.json or snapshot_3d.json is available for field statistics",
+                    Some("field"),
+                    Some(
+                        "field stats are supported for runs that wrote a JSON snapshot".to_string(),
+                    ),
+                )
+            })?;
+        let snap: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&source)
+                .map_err(|e| CliError::Other(format!("failed to read snapshot: {e}")))?,
+        )
+        .map_err(|e| CliError::Other(format!("failed to parse snapshot: {e}")))?;
+        let values = snap.get(field).and_then(|v| v.as_array()).ok_or_else(|| {
+            let keys: Vec<String> = snap
+                .as_object()
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default();
+            CliError::invalid_with(
+                "field_not_found",
+                format!("field '{field}' is not in the JSON snapshot"),
+                Some("field"),
+                Some(format!("available snapshot keys: {}", keys.join(", "))),
+            )
+        })?;
+        let mut count = 0usize;
+        let mut finite = 0usize;
+        let mut sum = 0.0f64;
+        let mut sum_sq = 0.0f64;
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for v in values {
+            count += 1;
+            if let Some(x) = v.as_f64().filter(|x| x.is_finite()) {
+                finite += 1;
+                sum += x;
+                sum_sq += x * x;
+                min = min.min(x);
+                max = max.max(x);
+            }
+        }
+        let mean = if finite > 0 { sum / finite as f64 } else { 0.0 };
+        let rms = if finite > 0 {
+            (sum_sq / finite as f64).sqrt()
+        } else {
+            0.0
+        };
+        let payload = serde_json::json!({
+            "schema_version": "2",
+            "run_id": doc.summary.job_id,
+            "field": field,
+            "source": source
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            "count": count,
+            "finite": finite,
+            "min": if finite > 0 { Some(min) } else { None },
+            "max": if finite > 0 { Some(max) } else { None },
+            "mean": if finite > 0 { Some(mean) } else { None },
+            "rms": if finite > 0 { Some(rms) } else { None },
+        });
+        if json {
+            println!("{}", compact_json(&payload)?);
+        } else {
+            println!(
+                "field {} ({} values, {} finite): min {:?} max {:?} mean {:?} rms {:?}",
+                field,
+                count,
+                finite,
+                payload["min"],
+                payload["max"],
+                payload["mean"],
+                payload["rms"]
+            );
+        }
+        return Ok(EXIT_OK);
+    }
     let manifest_path = dir.join("manifest.json");
     let job_path = dir.join("job.json");
     let steps_from_job = fs::read_to_string(&job_path)
@@ -4304,7 +4566,15 @@ fn dispatch(cmd: Command) -> Result<i32, CliError> {
             target,
             json,
             detail,
-        } => cmd_show(&target, json, &detail),
+            artifact,
+            field,
+        } => cmd_show(
+            &target,
+            json,
+            &detail,
+            artifact.as_deref(),
+            field.as_deref(),
+        ),
         Command::Report { target, out, json } => cmd_report(&target, out, json),
         Command::GeometryCheck {
             mesh,
@@ -4389,7 +4659,8 @@ fn dispatch(cmd: Command) -> Result<i32, CliError> {
             wait_lock,
             force,
             plan,
-        } => cmd_batch(&manifest, json, out_root, wait_lock, force, plan),
+            compare,
+        } => cmd_batch(&manifest, json, out_root, wait_lock, force, plan, compare),
         Command::Clean {
             dir,
             keep,

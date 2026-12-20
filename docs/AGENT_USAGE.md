@@ -14,6 +14,9 @@ vortex plan job.json --json    # verdict, plan_hash, assumptions, warnings, next
 vortex run job.json --approve <plan_hash> --json   # approved run; compact result with next actions
 vortex show <run_id> --json    # phase, progress, verdict, checks, artifacts, eta, next
 vortex show <run_id> --detail checks --json       # full checks and diagnostics evidence
+vortex show <run_id> --artifact snapshot.json --json  # artifact bytes and sha256
+vortex show <run_id> --field speed --json         # snapshot field min/max/mean/rms
+vortex sweep sweep.json --compare --json          # per-job verdict table without rerunning
 vortex report <run_id> --json  # deterministic <run>/report.md plus bounded summary
 vortex help plan --json        # machine-readable flags, examples, output fields
 vortex study grid job.json --ratio 1.5 --json      # generate coarse/medium/fine jobs and sweep.json

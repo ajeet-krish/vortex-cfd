@@ -381,6 +381,8 @@ pub struct ResultDocument {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub outputs: Vec<String>,
+    #[serde(default)]
+    pub artifacts: Vec<ArtifactRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_file: Option<String>,
     #[serde(default)]
@@ -428,6 +430,15 @@ pub struct ConfidenceReport {
     pub envelope_status: String,
     pub model_limits: String,
     pub recorded_overrides: Vec<String>,
+}
+
+/// Integrity record for one artifact written by a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArtifactRecord {
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub kind: String,
 }
 
 /// Bounded view used by `vortex result --summary`.

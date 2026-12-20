@@ -31,7 +31,7 @@ use crate::checks::{
     plan_hash, resolve_envelope, write_history_plots, VerificationInputs,
 };
 use crate::contract::{
-    atomic_write, compact_json, is_safe_run_id, now_unix, ApprovalRecord, CliError,
+    atomic_write, compact_json, is_safe_run_id, now_unix, ApprovalRecord, ArtifactRecord, CliError,
     ConfidenceReport, Conventions, Diagnostic, HistoryRow, Manifest, Provenance, ResultDocument,
     EXIT_CANCELLED, EXIT_DIVERGED, EXIT_OK,
 };
@@ -45,6 +45,44 @@ use crate::{
 };
 
 type AvgAcc = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>);
+
+pub(crate) fn sha256_file(path: &Path) -> Result<String, std::io::Error> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read as _;
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>())
+}
+
+pub(crate) fn artifact_kind(path: &str) -> &'static str {
+    if path.ends_with(".vtk") {
+        "vtk"
+    } else if path.ends_with(".svg") {
+        "plot"
+    } else if path.ends_with(".bin") {
+        "binary"
+    } else if path.ends_with(".jsonl") {
+        "jsonl"
+    } else if path.ends_with(".json") {
+        "json"
+    } else if path.ends_with(".log") {
+        "log"
+    } else {
+        "file"
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SolverKind {
@@ -1818,6 +1856,42 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
             win[0], win[1]
         ));
     }
+    if outputs.iter().any(|o| o == "snapshot_3d.bin") && !outputs.iter().any(|o| o == "fields.json")
+    {
+        let nx = u64::from(case.grid.nx.max(1));
+        let ny = u64::from(case.grid.ny.max(1));
+        let nz = u64::from(case.grid.nz.max(1));
+        let points = nx * ny * nz;
+        let header_bytes = 24u64;
+        let field_bytes = points * 4;
+        let expected_bytes = header_bytes + 6 * field_bytes + points;
+        let fields_meta = serde_json::json!({
+            "schema_version": "2",
+            "files": [{
+                "path": "snapshot_3d.bin",
+                "format": "V3D1",
+                "dtype": "f32le",
+                "endianness": "little",
+                "shape": [nx, ny, nz],
+                "index_order": "x_fastest",
+                "header_bytes": header_bytes,
+                "fields": ["u", "v", "w", "speed", "rho", "pressure"],
+                "field_bytes": field_bytes,
+                "solid_offset": header_bytes + 6 * field_bytes,
+                "solid_dtype": "u8",
+                "points": points,
+                "bytes": expected_bytes,
+                "units": conventions.units.clone()
+            }]
+        });
+        let meta_text = serde_json::to_string_pretty(&fields_meta)
+            .map_err(|e| CliError::Other(format!("failed to serialize fields.json: {e}")))?;
+        atomic_write(
+            &target_dir.join("fields.json"),
+            format!("{meta_text}\n").as_bytes(),
+        )?;
+        outputs.push("fields.json".to_string());
+    }
     let deliverables = evaluate_deliverables(
         &input.deliverables,
         input.objective.as_deref(),
@@ -1826,6 +1900,29 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         &plots,
         &outcome.history,
     );
+    let mut artifact_paths: Vec<String> = outputs.clone();
+    artifact_paths.push("job.json".to_string());
+    artifact_paths.sort();
+    artifact_paths.dedup();
+    let mut artifacts: Vec<ArtifactRecord> = Vec::new();
+    for rel in artifact_paths {
+        let path = target_dir.join(&rel);
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(sha256) = sha256_file(&path) else {
+            continue;
+        };
+        artifacts.push(ArtifactRecord {
+            path: rel.clone(),
+            bytes: meta.len(),
+            sha256,
+            kind: artifact_kind(&rel).to_string(),
+        });
+    }
     let job_hash = crate::checks::sha256_hex(resolved_text.as_bytes());
     let provenance = Provenance {
         cli_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1904,6 +2001,7 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         peak_rss_bytes: peak_rss,
         warnings: warnings.clone(),
         outputs,
+        artifacts,
         log_file: Some("logs/solver.log".to_string()),
         timed_out: timed_out_flag,
         job_file: Some(job_file.display().to_string()),
