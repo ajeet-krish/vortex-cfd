@@ -599,6 +599,39 @@
       "exit_code": 2
     },
     {
+      "code": "study_grid_order",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "grid study cell counts must increase strictly from coarse to medium to fine",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "pass the smallest grid first, then medium, then finest",
+      "exit_code": 2
+    },
+    {
+      "code": "study_metric_invalid",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "grid study metric values must be finite",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "choose a finite metric or inspect the runs with vortex show",
+      "exit_code": 2
+    },
+    {
+      "code": "study_mismatch",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "the three grid study runs are not the same case or dimension",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "pass three runs of the same case on coarse, medium and fine grids",
+      "exit_code": 2
+    },
+    {
       "code": "thermal_3d_requires_gpu",
       "kind": "error",
       "severity": "error",
@@ -742,6 +775,17 @@
         "field"
       ],
       "suggested_action": "use Circle, Rectangle, Polygon or NacaAirfoil in 2D, and Sphere, Box3D or STL MeshFile in 3D",
+      "exit_code": 2
+    },
+    {
+      "code": "unsupported_metric",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "grid study metric is not supported",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "use cd, cl, residual or max_speed",
       "exit_code": 2
     },
     {

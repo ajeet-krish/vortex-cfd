@@ -16,6 +16,7 @@ vortex show <run_id> --json    # phase, progress, verdict, checks, artifacts, et
 vortex show <run_id> --detail checks --json       # full checks and diagnostics evidence
 vortex report <run_id> --json  # deterministic <run>/report.md plus bounded summary
 vortex help plan --json        # machine-readable flags, examples, output fields
+vortex study gci <c> <m> <f> --metric cd --json   # grid convergence index over three runs
 ```
 
 Contract v2 also adds `sweep` (owner-facing name for `batch`), `geometry check

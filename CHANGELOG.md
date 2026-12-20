@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased (Phase 1 slice A, 2026-12-19)
+## Unreleased (Phase 1 slices A-B, 2026-12-19)
 
+- `study gci <coarse> <medium> <fine> [--metric cd|cl|residual|max_speed] --json`: grid convergence index over three completed runs (effective mesh ratio, observed order, Richardson extrapolation, fine-grid GCI with safety factor 1.25); reports monotonic, oscillatory or indeterminate without inventing a GCI; refuses mixed cases, wrong order and unsupported or non-finite metrics with registered diagnostics.
 - New `vortex-geom` crate: welded-vertex triangle topology analysis (closed manifold edges, orientation consistency, degenerate triangles, duplicate faces, connected bodies, signed volume, surface area, bounds, minimum edge length).
 - `geometry check <mesh.stl> [--cell-size F]` now reports watertight, outward, edge defect counts, bodies, volume, area, min feature length and min feature cells with warnings; `--cell-size` flags meshes whose smallest feature is under two cells.
 - STL validation is fail-closed on watertightness and orientation: `mesh_not_watertight` and `mesh_inverted_orientation` are registered diagnostics; shipped `cad/sphere_d025.stl` validates as closed and outward (1524 triangles, volume 0.008121).

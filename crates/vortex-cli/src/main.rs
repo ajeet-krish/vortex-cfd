@@ -1,5 +1,6 @@
 mod checks;
 mod contract;
+mod gci;
 mod job;
 mod resources;
 mod runner;
@@ -197,6 +198,13 @@ enum Command {
     },
     Resume {
         target: String,
+        json: bool,
+    },
+    StudyGci {
+        coarse: String,
+        medium: String,
+        fine: String,
+        metric: String,
         json: bool,
     },
 }
@@ -790,6 +798,44 @@ where
                 }
             }
             Ok(Command::Resume { target, json })
+        }
+        "study" => {
+            let sub = iter
+                .next()
+                .ok_or_else(|| "missing study subcommand (gci)".to_string())?;
+            if sub != "gci" {
+                return Err(format!("unknown study subcommand: {sub} (expected gci)"));
+            }
+            let coarse = iter
+                .next()
+                .ok_or_else(|| "missing <coarse_run> for study gci".to_string())?;
+            let medium = iter
+                .next()
+                .ok_or_else(|| "missing <medium_run> for study gci".to_string())?;
+            let fine = iter
+                .next()
+                .ok_or_else(|| "missing <fine_run> for study gci".to_string())?;
+            let mut metric = "cd".to_string();
+            let mut json = false;
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--json" => json = true,
+                    "--metric" => {
+                        let value = iter.next().ok_or_else(|| {
+                            "--metric requires cd|cl|residual|max_speed".to_string()
+                        })?;
+                        metric = value;
+                    }
+                    other => return Err(format!("unknown flag for study gci: {other}")),
+                }
+            }
+            Ok(Command::StudyGci {
+                coarse,
+                medium,
+                fine,
+                metric,
+                json,
+            })
         }
         "clean" => {
             let mut dir = None;
@@ -1833,6 +1879,12 @@ fn command_help(name: &str) -> Option<serde_json::Value> {
             "examples": ["vortex resume runs/<run_id> --json"],
             "output": ["always exits 2 with code resume_unsupported in this release"]
         }),
+        "study" => serde_json::json!({
+            "usage": "vortex study gci <coarse_run> <medium_run> <fine_run> [--metric cd|cl|residual|max_speed] [--json]",
+            "flags": ["--metric", "--json"],
+            "examples": ["vortex study gci runs/coarse runs/medium runs/fine --metric cd --json"],
+            "output": ["schema_version", "case_id", "metric", "levels", "refinement_ratios", "effective_ratio", "convergence", "status", "observed_order", "richardson_extrapolated", "gci_fine_percent", "safety_factor", "interpretation", "next"]
+        }),
         "clean" => serde_json::json!({
             "usage": "vortex clean [--dir DIR] [--keep N] [--yes] [--json]",
             "flags": ["--dir", "--keep", "--yes", "--json"],
@@ -2029,6 +2081,101 @@ fn cmd_resume(target: &str, json: bool) -> Result<i32, CliError> {
     ))
 }
 
+fn gci_level(doc: &ResultDocument, metric: &str) -> Result<gci::GciLevel, CliError> {
+    let summary = &doc.summary;
+    let value = match metric {
+        "cd" => summary.cd as f64,
+        "cl" => summary.cl as f64,
+        "residual" => summary.residual as f64,
+        "max_speed" => summary.max_speed as f64,
+        other => {
+            return Err(CliError::invalid_with(
+                "unsupported_metric",
+                format!("unsupported grid study metric '{other}'"),
+                Some("metric"),
+                Some("use cd, cl, residual or max_speed".to_string()),
+            ));
+        }
+    };
+    let grid = summary.grid;
+    let cells = u64::from(grid[0]) * u64::from(grid[1]) * u64::from(grid[2].max(1));
+    Ok(gci::GciLevel {
+        run_id: summary.job_id.clone(),
+        case_id: summary.case_id.clone(),
+        grid,
+        cells,
+        value,
+    })
+}
+
+fn cmd_study_gci(
+    coarse_target: &str,
+    medium_target: &str,
+    fine_target: &str,
+    metric: &str,
+    json: bool,
+) -> Result<i32, CliError> {
+    let json = json_output(json);
+    let coarse_doc = find_result(coarse_target)?;
+    let medium_doc = find_result(medium_target)?;
+    let fine_doc = find_result(fine_target)?;
+    let coarse = gci_level(&coarse_doc, metric)?;
+    let medium = gci_level(&medium_doc, metric)?;
+    let fine = gci_level(&fine_doc, metric)?;
+    let result = gci::compute_gci(metric, coarse, medium, fine).map_err(|e| match e {
+        gci::GciError::CaseMismatch => CliError::invalid_with(
+            "study_mismatch",
+            e.to_string(),
+            Some("runs"),
+            Some("pass three runs of the same case on coarse, medium and fine grids".to_string()),
+        ),
+        gci::GciError::GridOrder => CliError::invalid_with(
+            "study_grid_order",
+            e.to_string(),
+            Some("runs"),
+            Some("pass the smallest grid first, then medium, then finest".to_string()),
+        ),
+        gci::GciError::NonFinite => CliError::invalid_with(
+            "study_metric_invalid",
+            e.to_string(),
+            Some("metric"),
+            Some("choose a finite metric or inspect the runs with vortex show".to_string()),
+        ),
+    })?;
+    let mut payload = serde_json::to_value(&result)
+        .map_err(|e| CliError::Other(format!("failed to serialize grid study: {e}")))?;
+    payload["schema_version"] = serde_json::json!("2");
+    payload["next"] = serde_json::json!([
+        {"cmd": format!("vortex report {} --json", fine_target), "why": "include this fine run in the report package"}
+    ]);
+    if json {
+        println!("{}", compact_json(&payload)?);
+    } else {
+        println!(
+            "grid study {} metric {}: {} ({})",
+            result.case_id, result.metric, result.convergence, result.status
+        );
+        println!(
+            "ratios: {:.3} and {:.3} (effective {:.3})",
+            result.refinement_ratios[0], result.refinement_ratios[1], result.effective_ratio
+        );
+        if let Some(p) = result.observed_order {
+            println!("observed order: {:.3}", p);
+        }
+        if let Some(f) = result.richardson_extrapolated {
+            println!("Richardson extrapolated: {:.6}", f);
+        }
+        if let Some(g) = result.gci_fine_percent {
+            println!(
+                "fine-grid GCI: {:.3}% (safety factor {:.2})",
+                g, result.safety_factor
+            );
+        }
+        println!("{}", result.interpretation);
+    }
+    Ok(EXIT_OK)
+}
+
 fn cmd_capabilities() -> Result<i32, CliError> {
     let payload = serde_json::json!({
         "schema_version": "2",
@@ -2047,8 +2194,9 @@ fn cmd_capabilities() -> Result<i32, CliError> {
             "run <input> --approve <plan_hash> --json",
             "show <run_id|path> [--detail compact|checks|full|history|artifacts] --json",
             "sweep <sweep.json> [--plan] --json", "report <run_id|path> [--out FILE] --json",
-            "geometry check <mesh.stl> --json", "bench --json", "help <command> --json",
-            "resume <run_id> --json", "clean --keep N --yes --json", "new <preset> <out.json>"
+            "geometry check <mesh.stl> [--cell-size F] --json", "bench --json", "help <command> --json",
+            "resume <run_id> --json", "study gci <coarse> <medium> <fine> [--metric M] --json",
+            "clean --keep N --yes --json", "new <preset> <out.json>"
         ],
         "deprecated_commands": ["info", "inspect", "validate", "status", "verify", "result", "benchmark", "batch", "init-case", "thermal", "steady", "cht", "vv-3d", "sod-tube"],
         "control_stdout_max_bytes": contract::CONTROL_STDOUT_MAX_BYTES,
@@ -3772,6 +3920,13 @@ fn dispatch(cmd: Command) -> Result<i32, CliError> {
         } => cmd_geometry_check(&mesh, cell_size, json),
         Command::Bench { json } => cmd_bench(json),
         Command::Resume { target, json } => cmd_resume(&target, json),
+        Command::StudyGci {
+            coarse,
+            medium,
+            fine,
+            metric,
+            json,
+        } => cmd_study_gci(&coarse, &medium, &fine, &metric, json),
         Command::Validate {
             input: Some(path),
             json,
