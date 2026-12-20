@@ -131,7 +131,7 @@ Deferred from this RFC to later slices:
 
 - `show` artifact-by-name and field statistics projections (currently
   `--detail artifacts` lists every artifact with sizes).
-- Sweep compare table / grid-convergence study automation.
+- Sweep compare table; grid study generation and GCI analysis shipped in Phase 1 slices B and D.
 - Full structured `next` derivation for every error code (currently derived
   from the hint when it contains a quoted vortex command).
 - Removing deprecated aliases after the one-release transition.

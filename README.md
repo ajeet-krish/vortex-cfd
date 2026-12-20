@@ -58,6 +58,7 @@ vortex run job.json --approve <plan_hash> --json
 vortex show <run_id> --json            # add --detail checks|full|history|artifacts
 vortex report <run_id> --json          # writes <run>/report.md
 vortex sweep batch.json --plan --json  # prints per-job plan_hash for approvals
+vortex study grid job.json --ratio 1.5 --json  # generate three levels and sweep.json
 vortex study gci <c> <m> <f> --metric cd --json  # grid convergence index
 vortex help plan --json
 ```

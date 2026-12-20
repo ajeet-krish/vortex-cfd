@@ -30,7 +30,10 @@ use contract::{
     atomic_write, compact_json, is_safe_run_id, json_output, CliError, EnvelopeReport, Manifest,
     ResultDocument, EXIT_ERROR, EXIT_INVALID_INPUT, EXIT_OK, EXIT_RESOURCE,
 };
-use job::{inspect_input, load_batch, load_input, validate_input, BatchManifest, Input, JobBudget};
+use job::{
+    inspect_input, load_batch, load_input, resolved_job, validate_input, BatchManifest, Input,
+    JobBudget,
+};
 use resources::{probe_system, process_alive, SystemResources};
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -205,6 +208,14 @@ enum Command {
         medium: String,
         fine: String,
         metric: String,
+        json: bool,
+    },
+    StudyGrid {
+        input: PathBuf,
+        ratio: f64,
+        steps: Option<u32>,
+        out_root: Option<PathBuf>,
+        budget: BudgetFlags,
         json: bool,
     },
 }
@@ -802,40 +813,96 @@ where
         "study" => {
             let sub = iter
                 .next()
-                .ok_or_else(|| "missing study subcommand (gci)".to_string())?;
-            if sub != "gci" {
-                return Err(format!("unknown study subcommand: {sub} (expected gci)"));
-            }
-            let coarse = iter
-                .next()
-                .ok_or_else(|| "missing <coarse_run> for study gci".to_string())?;
-            let medium = iter
-                .next()
-                .ok_or_else(|| "missing <medium_run> for study gci".to_string())?;
-            let fine = iter
-                .next()
-                .ok_or_else(|| "missing <fine_run> for study gci".to_string())?;
-            let mut metric = "cd".to_string();
-            let mut json = false;
-            while let Some(flag) = iter.next() {
-                match flag.as_str() {
-                    "--json" => json = true,
-                    "--metric" => {
-                        let value = iter.next().ok_or_else(|| {
-                            "--metric requires cd|cl|residual|max_speed".to_string()
-                        })?;
-                        metric = value;
+                .ok_or_else(|| "missing study subcommand (gci|grid)".to_string())?;
+            match sub.as_str() {
+                "gci" => {
+                    let coarse = iter
+                        .next()
+                        .ok_or_else(|| "missing <coarse_run> for study gci".to_string())?;
+                    let medium = iter
+                        .next()
+                        .ok_or_else(|| "missing <medium_run> for study gci".to_string())?;
+                    let fine = iter
+                        .next()
+                        .ok_or_else(|| "missing <fine_run> for study gci".to_string())?;
+                    let mut metric = "cd".to_string();
+                    let mut json = false;
+                    while let Some(flag) = iter.next() {
+                        match flag.as_str() {
+                            "--json" => json = true,
+                            "--metric" => {
+                                let value = iter.next().ok_or_else(|| {
+                                    "--metric requires cd|cl|residual|max_speed".to_string()
+                                })?;
+                                metric = value;
+                            }
+                            other => return Err(format!("unknown flag for study gci: {other}")),
+                        }
                     }
-                    other => return Err(format!("unknown flag for study gci: {other}")),
+                    Ok(Command::StudyGci {
+                        coarse,
+                        medium,
+                        fine,
+                        metric,
+                        json,
+                    })
                 }
+                "grid" => {
+                    let input = iter
+                        .next()
+                        .ok_or_else(|| "missing <job.json> for study grid".to_string())?;
+                    let mut ratio = 1.5f64;
+                    let mut steps: Option<u32> = None;
+                    let mut out_root: Option<PathBuf> = None;
+                    let mut budget = BudgetFlags::default();
+                    let mut json = false;
+                    while let Some(flag) = iter.next() {
+                        match flag.as_str() {
+                            "--json" => json = true,
+                            "--ratio" => {
+                                let value = iter.next().ok_or_else(|| {
+                                    "--ratio requires a value between 1.1 and 3.0".to_string()
+                                })?;
+                                let parsed: f64 = value
+                                    .parse()
+                                    .map_err(|_| format!("invalid --ratio value: {value}"))?;
+                                if !parsed.is_finite() || !(1.1..=3.0).contains(&parsed) {
+                                    return Err(format!("--ratio {value} out of range [1.1, 3.0]"));
+                                }
+                                ratio = parsed;
+                            }
+                            "--steps" => {
+                                let value = iter.next().ok_or_else(|| {
+                                    "--steps requires a positive integer".to_string()
+                                })?;
+                                steps = Some(parse_steps(value)?);
+                            }
+                            "--out-root" => {
+                                let value = iter.next().ok_or_else(|| {
+                                    "--out-root requires a directory path".to_string()
+                                })?;
+                                out_root = Some(PathBuf::from(value));
+                            }
+                            other => {
+                                if !parse_budget_flag(other, &mut iter, &mut budget)? {
+                                    return Err(format!("unknown flag for study grid: {other}"));
+                                }
+                            }
+                        }
+                    }
+                    Ok(Command::StudyGrid {
+                        input: PathBuf::from(input),
+                        ratio,
+                        steps,
+                        out_root,
+                        budget,
+                        json,
+                    })
+                }
+                other => Err(format!(
+                    "unknown study subcommand: {other} (expected gci or grid)"
+                )),
             }
-            Ok(Command::StudyGci {
-                coarse,
-                medium,
-                fine,
-                metric,
-                json,
-            })
         }
         "clean" => {
             let mut dir = None;
@@ -1880,10 +1947,10 @@ fn command_help(name: &str) -> Option<serde_json::Value> {
             "output": ["always exits 2 with code resume_unsupported in this release"]
         }),
         "study" => serde_json::json!({
-            "usage": "vortex study gci <coarse_run> <medium_run> <fine_run> [--metric cd|cl|residual|max_speed] [--json]",
-            "flags": ["--metric", "--json"],
-            "examples": ["vortex study gci runs/coarse runs/medium runs/fine --metric cd --json"],
-            "output": ["schema_version", "case_id", "metric", "levels", "refinement_ratios", "effective_ratio", "convergence", "status", "observed_order", "richardson_extrapolated", "gci_fine_percent", "safety_factor", "interpretation", "next"]
+            "usage": "vortex study gci <coarse_run> <medium_run> <fine_run> [--metric cd|cl|residual|max_speed] [--json] | vortex study grid <job.json> [--ratio F] [--steps N] [--out-root DIR] [budget flags] [--json]",
+            "flags": ["--metric", "--ratio", "--steps", "--out-root", "--json"],
+            "examples": ["vortex study gci runs/coarse runs/medium runs/fine --metric cd --json", "vortex study grid cases/3d_sphere_re100.json --ratio 1.5 --out-root runs --json"],
+            "output": ["gci: refinement_ratios, effective_ratio, convergence, observed_order, richardson_extrapolated, gci_fine_percent, interpretation", "grid: study_id, study_dir, sweep_file, levels, next"]
         }),
         "clean" => serde_json::json!({
             "usage": "vortex clean [--dir DIR] [--keep N] [--yes] [--json]",
@@ -2284,6 +2351,207 @@ fn cmd_study_gci(
     Ok(EXIT_OK)
 }
 
+fn scale_grid_axis(n: u32, factor: f64) -> u32 {
+    let scaled = (n as f64 * factor).ceil();
+    if scaled.is_finite() && scaled > 0.0 {
+        scaled.min(4096.0) as u32
+    } else {
+        n
+    }
+}
+
+fn cmd_study_grid(
+    input_path: &Path,
+    ratio: f64,
+    steps_override: Option<u32>,
+    out_root: Option<PathBuf>,
+    budget_flags: &BudgetFlags,
+    json: bool,
+) -> Result<i32, CliError> {
+    let json = json_output(json);
+    let input = load_input(input_path)?;
+    let validation = validate_input(&input);
+    if !validation.valid {
+        let first = &validation.errors[0];
+        return Err(CliError::invalid_with(
+            &first.code,
+            first.message.clone(),
+            first.field.as_deref(),
+            first.hint.clone(),
+        ));
+    }
+    let steps = steps_override.or(input.steps).unwrap_or(1000);
+    if steps == 0 || steps > 1_000_000 {
+        return Err(CliError::invalid_with(
+            "steps_out_of_range",
+            format!("steps {steps} out of range [1, 1000000]"),
+            Some("steps"),
+            None,
+        ));
+    }
+    let budget = runner::resolve_budget(&input, budget_flags)?;
+    let out_root = out_root.unwrap_or_else(|| PathBuf::from("runs"));
+    let base = input.case.clone();
+    let is_3d = base.dimension == vortex_ir::Dimension::D3;
+    let mut grids: Vec<(&str, [u32; 3])> = Vec::new();
+    let coarse = [base.grid.nx, base.grid.ny, base.grid.nz];
+    let medium = [
+        scale_grid_axis(base.grid.nx, ratio),
+        scale_grid_axis(base.grid.ny, ratio),
+        if is_3d {
+            scale_grid_axis(base.grid.nz, ratio)
+        } else {
+            base.grid.nz
+        },
+    ];
+    let fine = [
+        scale_grid_axis(medium[0], ratio),
+        scale_grid_axis(medium[1], ratio),
+        if is_3d {
+            scale_grid_axis(medium[2], ratio)
+        } else {
+            base.grid.nz
+        },
+    ];
+    for (name, grid) in [("coarse", coarse), ("medium", medium), ("fine", fine)] {
+        if grid[0] >= 4096 || grid[1] >= 4096 || (is_3d && grid[2] >= 4096) {
+            return Err(CliError::invalid_with(
+                "grid_too_large",
+                format!(
+                    "{name} grid {}x{}x{} exceeds the 4096 per axis limit",
+                    grid[0], grid[1], grid[2]
+                ),
+                Some("ratio"),
+                Some("lower --ratio or start from a smaller base grid".to_string()),
+            ));
+        }
+        if grid[0] == 0 || grid[1] == 0 || (is_3d && grid[2] == 0) {
+            return Err(CliError::invalid_with(
+                "invalid_grid",
+                format!(
+                    "{name} grid {}x{}x{} has a zero dimension",
+                    grid[0], grid[1], grid[2]
+                ),
+                Some("case.grid"),
+                Some("set positive grid dimensions in the input".to_string()),
+            ));
+        }
+        grids.push((name, grid));
+    }
+    let seed = serde_json::json!({
+        "case_hash": checks::case_hash(&base),
+        "ratio": ratio,
+        "steps": steps,
+        "grids": grids.iter().map(|(_, g)| g).collect::<Vec<_>>(),
+        "budget": {
+            "backend": budget.backend.label(),
+            "duty": budget.duty(),
+            "max_threads": budget.max_threads,
+            "max_memory_fraction": budget.max_memory_fraction,
+            "max_memory_bytes": budget.max_memory_bytes,
+            "unthrottled": budget.unthrottled
+        }
+    });
+    let seed_text = compact_json(&seed)?;
+    let hash = checks::sha256_hex(seed_text.as_bytes());
+    let study_id = format!("{}-grid-{}", safe_case_token(&base.id), &hash[..10]);
+    let study_dir = out_root.join(&study_id);
+    if study_dir.exists() {
+        return Err(CliError::invalid_with(
+            "output_exists",
+            format!("study directory {} already exists", study_dir.display()),
+            Some("study_dir"),
+            Some("choose a new --out-root or remove the old study directory".to_string()),
+        ));
+    }
+    fs::create_dir_all(&study_dir)
+        .map_err(|e| CliError::Other(format!("failed to create {}: {e}", study_dir.display())))?;
+    let avg_from = input.avg_from.unwrap_or(0);
+    let mut levels_payload = Vec::new();
+    for (name, grid) in &grids {
+        let mut level_case = base.clone();
+        level_case.grid.nx = grid[0];
+        level_case.grid.ny = grid[1];
+        level_case.grid.nz = grid[2];
+        let mut derived = input.clone();
+        derived.case = level_case;
+        let job_id = format!("{}_grid_{name}", safe_case_token(&base.id));
+        let job_doc = resolved_job(
+            &job_id,
+            &derived,
+            steps,
+            derived.timeout_secs,
+            &budget,
+            avg_from,
+        );
+        let job_text = serde_json::to_string_pretty(&job_doc)
+            .map_err(|e| CliError::Other(format!("failed to serialize {name} job: {e}")))?;
+        let job_path = study_dir.join(format!("{name}.json"));
+        atomic_write(&job_path, format!("{job_text}\n").as_bytes())?;
+        let cells = u64::from(grid[0]) * u64::from(grid[1]) * u64::from(grid[2].max(1));
+        levels_payload.push(serde_json::json!({
+            "name": name,
+            "job": job_path.display().to_string(),
+            "grid": grid,
+            "cells": cells
+        }));
+    }
+    let sweep_path = study_dir.join("sweep.json");
+    let sweep = serde_json::json!({
+        "schema_version": "1",
+        "jobs": ["coarse.json", "medium.json", "fine.json"]
+    });
+    let sweep_text = serde_json::to_string_pretty(&sweep)
+        .map_err(|e| CliError::Other(format!("failed to serialize sweep.json: {e}")))?;
+    atomic_write(&sweep_path, format!("{sweep_text}\n").as_bytes())?;
+    let sweep_runs = study_dir.join("runs");
+    let sweep_plan = format!(
+        "vortex sweep {} --plan --json --out-root {}",
+        sweep_path.display(),
+        sweep_runs.display()
+    );
+    let sweep_run = format!(
+        "vortex sweep {} --json --out-root {}",
+        sweep_path.display(),
+        sweep_runs.display()
+    );
+    let payload = serde_json::json!({
+        "schema_version": "2",
+        "type": "grid_study",
+        "study_id": study_id,
+        "study_dir": study_dir.display().to_string(),
+        "sweep_file": sweep_path.display().to_string(),
+        "ratio": ratio,
+        "steps": steps,
+        "levels": levels_payload,
+        "next": [{"cmd": sweep_plan, "why": "print the three job plan hashes and output directories"}],
+        "after_approval": sweep_run,
+        "gci_template": "vortex study gci <coarse_out> <medium_out> <fine_out> --metric cd --json",
+        "notes": [
+            "Grid levels are coarse (input grid), medium and fine with ceil(grid * ratio).",
+            "Add the three plan_hash values from sweep --plan to approvals in sweep.json, then run the sweep command.",
+            "Pass the three run output directories from sweep --plan to study gci in coarse, medium, fine order."
+        ]
+    });
+    if json {
+        println!("{}", compact_json(&payload)?);
+    } else {
+        println!("grid study {} ({})", study_id, study_dir.display());
+        for level in &levels_payload {
+            println!(
+                "{}: {} cells, job {}",
+                level["name"].as_str().unwrap_or(""),
+                level["cells"],
+                level["job"].as_str().unwrap_or("")
+            );
+        }
+        println!("next: {sweep_plan}");
+        println!("after approvals: {sweep_run}");
+        println!("then: vortex study gci <coarse_out> <medium_out> <fine_out> --metric cd --json");
+    }
+    Ok(EXIT_OK)
+}
+
 fn cmd_capabilities() -> Result<i32, CliError> {
     let payload = serde_json::json!({
         "schema_version": "2",
@@ -2304,7 +2572,7 @@ fn cmd_capabilities() -> Result<i32, CliError> {
             "sweep <sweep.json> [--plan] --json", "report <run_id|path> [--out FILE] --json",
             "geometry check <mesh.stl|.msh|.su2> [--cell-size F] --json", "bench --json", "help <command> --json",
             "resume <run_id> --json", "study gci <coarse> <medium> <fine> [--metric M] --json",
-            "clean --keep N --yes --json", "new <preset> <out.json>"
+            "study grid <job> [--ratio F] --json", "clean --keep N --yes --json", "new <preset> <out.json>"
         ],
         "deprecated_commands": ["info", "inspect", "validate", "status", "verify", "result", "benchmark", "batch", "init-case", "thermal", "steady", "cht", "vv-3d", "sod-tube"],
         "control_stdout_max_bytes": contract::CONTROL_STDOUT_MAX_BYTES,
@@ -4035,6 +4303,14 @@ fn dispatch(cmd: Command) -> Result<i32, CliError> {
             metric,
             json,
         } => cmd_study_gci(&coarse, &medium, &fine, &metric, json),
+        Command::StudyGrid {
+            input,
+            ratio,
+            steps,
+            out_root,
+            budget,
+            json,
+        } => cmd_study_grid(&input, ratio, steps, out_root, &budget, json),
         Command::Validate {
             input: Some(path),
             json,

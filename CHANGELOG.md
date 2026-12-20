@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased (Phase 1 slices A-C, 2026-12-19)
+## Unreleased (Phase 1 slices A-D, 2026-12-19)
 
+- `study grid <job> [--ratio F] [--steps N] [--out-root DIR] [budget flags] --json`: generates deterministic three-level grid study (coarse is the input grid, medium/fine scale each axis by ceil(grid * ratio), ratio in [1.1, 3.0], default 1.5), writes `<study>/coarse.json`, `medium.json`, `fine.json` and `sweep.json`, refuses an existing study directory, and returns the exact `sweep --plan` next command plus the `study gci` template. End-to-end test covers generation, sweep approval, execution and GCI.
 - Gmsh MSH v2 ASCII and SU2 mesh intake in `vortex-geom`: linear triangles (2D) and tetrahedra (3D), tetrahedron orientation repair counting, single-face boundary extraction, closed/outward boundary quality metrics, volume, nodes/elements; binary or unsupported formats are refused.
 - `geometry check` accepts `.stl`, `.msh` and `.su2`, reporting dimension, nodes, elements, triangles/tetrahedra, volume, orientation fixes and topology; unknown extensions return `unsupported_mesh_format`.
 - `study gci <coarse> <medium> <fine> [--metric cd|cl|residual|max_speed] --json`: grid convergence index over three completed runs (effective mesh ratio, observed order, Richardson extrapolation, fine-grid GCI with safety factor 1.25); reports monotonic, oscillatory or indeterminate without inventing a GCI; refuses mixed cases, wrong order and unsupported or non-finite metrics with registered diagnostics.

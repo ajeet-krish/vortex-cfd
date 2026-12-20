@@ -36,6 +36,10 @@ def parse_commands() -> set[str]:
     for line in block.splitlines():
         if "=>" not in line:
             continue
+        # Top-level subcommand arms are indented by eight spaces; nested
+        # matches inside a command (for example `study gci|grid`) are deeper.
+        if len(line) - len(line.lstrip(" ")) != 8:
+            continue
         lhs = line.split("=>", 1)[0]
         for name in re.findall(r'"([a-z0-9-]+)"', lhs):
             if not name.startswith("-"):
