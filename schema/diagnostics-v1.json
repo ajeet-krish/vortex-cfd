@@ -778,6 +778,17 @@
       "exit_code": 2
     },
     {
+      "code": "unsupported_mesh_format",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "mesh file extension is not supported",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "use .stl for surface intake, or Gmsh MSH v2 ASCII / SU2 for volume meshes",
+      "exit_code": 2
+    },
+    {
       "code": "unsupported_metric",
       "kind": "error",
       "severity": "error",

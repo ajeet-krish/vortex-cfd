@@ -34,7 +34,7 @@ A run writes `runs/<run_id>/`: `job.json`, `result.json` (verification verdict, 
 ```text
 crates/
   vortex-ir/           solver-agnostic CaseDocument, geometry, BCs, field IR, resource estimator
-  vortex-geom/         mesh topology: watertight/manifold/orientation checks, bounds, volume, feature size
+  vortex-geom/         STL/MSH/SU2 intake: topology, watertight/manifold/orientation checks, bounds, volume, feature size
   vortex-lbm/          wgpu GPU and rayon CPU LBM, thermal, budget/pacing, GPU lock, adapter probe
   vortex-compressible/ 3D compressible FVM Euler solver
   vortex-cli/          headless CLI: capabilities, info, inspect, validate, plan, run, status, verify, result, benchmark, batch, clean

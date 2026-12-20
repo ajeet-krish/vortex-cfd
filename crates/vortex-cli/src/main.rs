@@ -1932,96 +1932,204 @@ fn cmd_help_command(command: &str, json: bool) -> Result<i32, CliError> {
 
 fn cmd_geometry_check(mesh: &Path, cell_size: Option<f64>, json: bool) -> Result<i32, CliError> {
     let json = json_output(json);
-    let bytes = fs::read(mesh).map_err(|e| {
-        CliError::invalid_with(
-            "unreadable_mesh",
-            format!("failed to read mesh '{}': {e}", mesh.display()),
-            Some("mesh"),
-            Some("check the mesh path and permissions".to_string()),
-        )
-    })?;
-    let name = mesh.to_string_lossy().to_string();
-    let q = vortex_geom::analyze_stl(&name, &bytes).map_err(|e| {
-        CliError::invalid_with(
-            "invalid_mesh",
-            format!("failed to parse STL '{}': {e}", mesh.display()),
-            Some("mesh"),
-            Some("export a valid binary or ASCII STL with at least one triangle".to_string()),
-        )
-    })?;
-    let mut warnings = q.warnings();
-    let min_feature_cells = match (cell_size, q.min_feature_length) {
-        (Some(cs), Some(feature)) => {
-            let cells = feature / cs;
-            if cells < 2.0 {
-                warnings.push(format!(
-                    "smallest triangle edge is {:.2} cells at cell size {}; use a smaller cell size or simplify the mesh",
-                    cells, cs
-                ));
+    let ext = mesh
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "stl" => {
+            let bytes = fs::read(mesh).map_err(|e| {
+                CliError::invalid_with(
+                    "unreadable_mesh",
+                    format!("failed to read mesh '{}': {e}", mesh.display()),
+                    Some("mesh"),
+                    Some("check the mesh path and permissions".to_string()),
+                )
+            })?;
+            let name = mesh.to_string_lossy().to_string();
+            let q = vortex_geom::analyze_stl(&name, &bytes).map_err(|e| {
+                CliError::invalid_with(
+                    "invalid_mesh",
+                    format!("failed to parse STL '{}': {e}", mesh.display()),
+                    Some("mesh"),
+                    Some(
+                        "export a valid binary or ASCII STL with at least one triangle".to_string(),
+                    ),
+                )
+            })?;
+            let mut warnings = q.warnings();
+            let min_feature_cells = match (cell_size, q.min_feature_length) {
+                (Some(cs), Some(feature)) => {
+                    let cells = feature / cs;
+                    if cells < 2.0 {
+                        warnings.push(format!(
+                            "smallest triangle edge is {:.2} cells at cell size {}; use a smaller cell size or simplify the mesh",
+                            cells, cs
+                        ));
+                    }
+                    Some(cells)
+                }
+                _ => None,
+            };
+            let payload = serde_json::json!({
+                "schema_version": "2",
+                "valid": q.valid(),
+                "format": "stl",
+                "bytes": bytes.len(),
+                "triangles": q.triangles,
+                "vertices": q.vertices,
+                "bodies": q.bodies,
+                "watertight": q.watertight,
+                "outward": q.outward,
+                "boundary_edges": q.boundary_edges,
+                "non_manifold_edges": q.non_manifold_edges,
+                "orientation_mismatch_edges": q.orientation_mismatch_edges,
+                "degenerate_triangles": q.degenerate_triangles,
+                "duplicate_faces": q.duplicate_faces,
+                "signed_volume": q.signed_volume,
+                "surface_area": q.surface_area,
+                "min_feature_length": q.min_feature_length,
+                "min_feature_cells": min_feature_cells,
+                "cell_size": cell_size,
+                "bounds": {
+                    "min": q.bounds_min,
+                    "max": q.bounds_max
+                },
+                "warnings": warnings,
+                "watertight_check": "closed oriented manifold edge and winding check"
+            });
+            if json {
+                println!("{}", compact_json(&payload)?);
+            } else {
+                println!(
+                    "mesh: {} bytes, {} triangles, {} vertices, {} bodies, watertight {}, outward {}",
+                    bytes.len(),
+                    q.triangles,
+                    q.vertices,
+                    q.bodies,
+                    q.watertight,
+                    q.outward
+                );
+                println!(
+                    "edges: {} boundary, {} non-manifold, {} orientation mismatch; degenerate {} duplicate {}",
+                    q.boundary_edges,
+                    q.non_manifold_edges,
+                    q.orientation_mismatch_edges,
+                    q.degenerate_triangles,
+                    q.duplicate_faces
+                );
+                println!(
+                    "volume: {:.6e} area: {:.6e} min feature: {:?}",
+                    q.signed_volume, q.surface_area, q.min_feature_length
+                );
+                if let Some(cells) = min_feature_cells {
+                    println!("min feature cells: {:.2}", cells);
+                }
+                for warning in &warnings {
+                    println!("WARNING: {warning}");
+                }
             }
-            Some(cells)
+            Ok(EXIT_OK)
         }
-        _ => None,
-    };
-    let payload = serde_json::json!({
-        "schema_version": "2",
-        "valid": q.valid(),
-        "format": "stl",
-        "bytes": bytes.len(),
-        "triangles": q.triangles,
-        "vertices": q.vertices,
-        "bodies": q.bodies,
-        "watertight": q.watertight,
-        "outward": q.outward,
-        "boundary_edges": q.boundary_edges,
-        "non_manifold_edges": q.non_manifold_edges,
-        "orientation_mismatch_edges": q.orientation_mismatch_edges,
-        "degenerate_triangles": q.degenerate_triangles,
-        "duplicate_faces": q.duplicate_faces,
-        "signed_volume": q.signed_volume,
-        "surface_area": q.surface_area,
-        "min_feature_length": q.min_feature_length,
-        "min_feature_cells": min_feature_cells,
-        "cell_size": cell_size,
-        "bounds": {
-            "min": q.bounds_min,
-            "max": q.bounds_max
-        },
-        "warnings": warnings,
-        "watertight_check": "closed oriented manifold edge and winding check"
-    });
-    if json {
-        println!("{}", compact_json(&payload)?);
-    } else {
-        println!(
-            "mesh: {} bytes, {} triangles, {} vertices, {} bodies, watertight {}, outward {}",
-            bytes.len(),
-            q.triangles,
-            q.vertices,
-            q.bodies,
-            q.watertight,
-            q.outward
-        );
-        println!(
-            "edges: {} boundary, {} non-manifold, {} orientation mismatch; degenerate {} duplicate {}",
-            q.boundary_edges,
-            q.non_manifold_edges,
-            q.orientation_mismatch_edges,
-            q.degenerate_triangles,
-            q.duplicate_faces
-        );
-        println!(
-            "volume: {:.6e} area: {:.6e} min feature: {:?}",
-            q.signed_volume, q.surface_area, q.min_feature_length
-        );
-        if let Some(cells) = min_feature_cells {
-            println!("min feature cells: {:.2}", cells);
+        "msh" | "su2" => {
+            let text = fs::read_to_string(mesh).map_err(|e| {
+                CliError::invalid_with(
+                    "unreadable_mesh",
+                    format!("failed to read mesh '{}': {e}", mesh.display()),
+                    Some("mesh"),
+                    Some("Gmsh MSH and SU2 mesh files are read as ASCII text".to_string()),
+                )
+            })?;
+            let m = vortex_geom::analyze_external_mesh(&ext, &text).map_err(|e| {
+                CliError::invalid_with(
+                    "invalid_mesh",
+                    format!("failed to parse {ext} mesh '{}': {e}", mesh.display()),
+                    Some("mesh"),
+                    Some("export a Gmsh MSH v2 ASCII or SU2 mesh with linear triangles or tetrahedra".to_string()),
+                )
+            })?;
+            let valid = m.valid();
+            let mut warnings = m.warnings.clone();
+            let min_feature_cells = match (cell_size, m.boundary.min_feature_length) {
+                (Some(cs), Some(feature)) => {
+                    let cells = feature / cs;
+                    if cells < 2.0 {
+                        warnings.push(format!(
+                            "smallest element edge is {:.2} cells at cell size {}; use a smaller cell size or refine the mesh",
+                            cells, cs
+                        ));
+                    }
+                    Some(cells)
+                }
+                _ => None,
+            };
+            let q = &m.boundary;
+            let payload = serde_json::json!({
+                "schema_version": "2",
+                "valid": valid,
+                "format": ext,
+                "bytes": text.len(),
+                "dimension": m.dimension,
+                "nodes": m.nodes,
+                "elements": m.elements,
+                "triangles": m.triangles,
+                "tetrahedra": m.tetrahedra,
+                "watertight": q.watertight,
+                "outward": q.outward,
+                "bodies": q.bodies,
+                "boundary_edges": q.boundary_edges,
+                "non_manifold_edges": q.non_manifold_edges,
+                "orientation_mismatch_edges": q.orientation_mismatch_edges,
+                "degenerate_triangles": q.degenerate_triangles,
+                "duplicate_faces": q.duplicate_faces,
+                "volume": m.volume,
+                "signed_volume": q.signed_volume,
+                "surface_area": q.surface_area,
+                "orientation_fixes": m.orientation_fixes,
+                "min_feature_length": q.min_feature_length,
+                "min_feature_cells": min_feature_cells,
+                "cell_size": cell_size,
+                "bounds": {
+                    "min": q.bounds_min,
+                    "max": q.bounds_max
+                },
+                "warnings": warnings,
+                "watertight_check": "boundary topology and element orientation check"
+            });
+            if json {
+                println!("{}", compact_json(&payload)?);
+            } else {
+                println!(
+                    "{} mesh: {} nodes, {} elements ({} triangles, {} tetrahedra), dimension {}",
+                    ext, m.nodes, m.elements, m.triangles, m.tetrahedra, m.dimension
+                );
+                println!(
+                    "valid {} watertight {} outward {} boundary edges {} non-manifold {} orientation mismatch {}",
+                    valid, q.watertight, q.outward, q.boundary_edges, q.non_manifold_edges, q.orientation_mismatch_edges
+                );
+                if let Some(volume) = m.volume {
+                    println!("volume: {:.6e}", volume);
+                }
+                for warning in &warnings {
+                    println!("WARNING: {warning}");
+                }
+            }
+            Ok(EXIT_OK)
         }
-        for warning in &warnings {
-            println!("WARNING: {warning}");
-        }
+        _ => Err(CliError::invalid_with(
+            "unsupported_mesh_format",
+            format!(
+                "unsupported mesh extension '{}'; expected .stl, .msh or .su2",
+                if ext.is_empty() { "(none)" } else { &ext }
+            ),
+            Some("mesh"),
+            Some(
+                "use .stl for surface intake, or Gmsh MSH v2 ASCII / SU2 for volume meshes"
+                    .to_string(),
+            ),
+        )),
     }
-    Ok(EXIT_OK)
 }
 
 fn cmd_bench(json: bool) -> Result<i32, CliError> {
@@ -2194,7 +2302,7 @@ fn cmd_capabilities() -> Result<i32, CliError> {
             "run <input> --approve <plan_hash> --json",
             "show <run_id|path> [--detail compact|checks|full|history|artifacts] --json",
             "sweep <sweep.json> [--plan] --json", "report <run_id|path> [--out FILE] --json",
-            "geometry check <mesh.stl> [--cell-size F] --json", "bench --json", "help <command> --json",
+            "geometry check <mesh.stl|.msh|.su2> [--cell-size F] --json", "bench --json", "help <command> --json",
             "resume <run_id> --json", "study gci <coarse> <medium> <fine> [--metric M] --json",
             "clean --keep N --yes --json", "new <preset> <out.json>"
         ],

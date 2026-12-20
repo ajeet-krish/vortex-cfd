@@ -5,6 +5,9 @@
 //! surfaces with no degenerate or duplicate faces, plus bounds, area, volume,
 //! connected bodies and the smallest triangle edge as a feature-size proxy.
 
+pub mod mesh;
+pub use mesh::*;
+
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
