@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use vortex_ir::{
-    parse_stl_bytes, BoundaryKind, CaseDocument, CheckOverrides, Dimension, GeometryKind,
-    MeshFormat, SolverBackend,
+    BoundaryKind, CaseDocument, CheckOverrides, Dimension, GeometryKind, MeshFormat, SolverBackend,
 };
 use vortex_lbm::RunBackend;
 use vortex_lbm::RunBudget;
@@ -821,19 +820,58 @@ fn validate_geometry(input: &Input, errors: &mut Vec<ValidationIssue>) {
                         Some(&format!("{field}.kind.path")),
                         Some("check file permissions and path"),
                     )),
-                    Ok(bytes) => match parse_stl_bytes(path, &bytes) {
+                    Ok(bytes) => match vortex_geom::analyze_stl(path, &bytes) {
                         Err(e) => errors.push(issue(
                             "invalid_mesh",
                             format!("failed to parse STL '{}': {e}", path),
                             Some(&format!("{field}.kind.path")),
                             Some("export a valid binary or ASCII STL with at least one triangle"),
                         )),
-                        Ok(geom) if geom.triangles.is_empty() => errors.push(issue(
-                            "invalid_mesh",
-                            format!("STL '{}' contains no triangles", path),
-                            Some(&format!("{field}.kind.path")),
-                            Some("export the closed surface as STL"),
-                        )),
+                        Ok(q) if !q.watertight => {
+                            let mut reasons = Vec::new();
+                            if q.boundary_edges > 0 {
+                                reasons.push(format!("{} open boundary edges", q.boundary_edges));
+                            }
+                            if q.non_manifold_edges > 0 {
+                                reasons
+                                    .push(format!("{} non-manifold edges", q.non_manifold_edges));
+                            }
+                            if q.orientation_mismatch_edges > 0 {
+                                reasons.push(format!(
+                                    "{} edges with inconsistent face orientation",
+                                    q.orientation_mismatch_edges
+                                ));
+                            }
+                            if q.degenerate_triangles > 0 {
+                                reasons.push(format!(
+                                    "{} degenerate triangles",
+                                    q.degenerate_triangles
+                                ));
+                            }
+                            if q.duplicate_faces > 0 {
+                                reasons.push(format!("{} duplicate faces", q.duplicate_faces));
+                            }
+                            if reasons.is_empty() {
+                                reasons.push("mesh is not a closed oriented manifold".to_string());
+                            }
+                            errors.push(issue(
+                                "mesh_not_watertight",
+                                format!("STL '{}' is not watertight: {}", path, reasons.join(", ")),
+                                Some(&format!("{field}.kind.path")),
+                                Some("export a closed, consistently oriented manifold surface; check holes, duplicate faces and degenerate triangles"),
+                            ));
+                        }
+                        Ok(q) if !q.outward => {
+                            errors.push(issue(
+                                "mesh_inverted_orientation",
+                                format!(
+                                    "STL '{}' has inward-facing normals (signed volume {:.6e})",
+                                    path, q.signed_volume
+                                ),
+                                Some(&format!("{field}.kind.path")),
+                                Some("reverse the triangle winding so normals point outward"),
+                            ));
+                        }
                         Ok(_) => {}
                     },
                 }

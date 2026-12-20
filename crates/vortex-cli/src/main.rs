@@ -185,6 +185,7 @@ enum Command {
     },
     GeometryCheck {
         mesh: PathBuf,
+        cell_size: Option<f64>,
         json: bool,
     },
     Bench {
@@ -740,14 +741,30 @@ where
                 .next()
                 .ok_or_else(|| "missing <mesh.stl> for geometry check".to_string())?;
             let mut json = false;
+            let mut cell_size: Option<f64> = None;
             while let Some(flag) = iter.next() {
                 match flag.as_str() {
                     "--json" => json = true,
+                    "--cell-size" => {
+                        let value = iter
+                            .next()
+                            .ok_or_else(|| "--cell-size requires a positive number".to_string())?;
+                        let parsed: f64 = value
+                            .parse()
+                            .map_err(|_| format!("invalid --cell-size value: {value}"))?;
+                        if !parsed.is_finite() || parsed <= 0.0 {
+                            return Err(format!(
+                                "--cell-size must be finite and positive, got {value}"
+                            ));
+                        }
+                        cell_size = Some(parsed);
+                    }
                     other => return Err(format!("unknown flag for geometry check: {other}")),
                 }
             }
             Ok(Command::GeometryCheck {
                 mesh: PathBuf::from(mesh),
+                cell_size,
                 json,
             })
         }
@@ -1793,10 +1810,10 @@ fn command_help(name: &str) -> Option<serde_json::Value> {
             "output": ["run_id", "report_path", "bytes", "verification_verdict", "execution_outcome"]
         }),
         "geometry" => serde_json::json!({
-            "usage": "vortex geometry check <mesh.stl> [--json]",
-            "flags": ["--json"],
-            "examples": ["vortex geometry check cad/sphere_d025.stl --json"],
-            "output": ["valid", "format", "bytes", "triangles", "bounds", "watertight_check"]
+            "usage": "vortex geometry check <mesh.stl> [--cell-size F] [--json]",
+            "flags": ["--cell-size", "--json"],
+            "examples": ["vortex geometry check cad/sphere_d025.stl --json", "vortex geometry check cad/sphere_d025.stl --cell-size 0.01 --json"],
+            "output": ["valid", "watertight", "outward", "triangles", "bodies", "boundary_edges", "non_manifold_edges", "orientation_mismatch_edges", "degenerate_triangles", "duplicate_faces", "signed_volume", "surface_area", "min_feature_length", "min_feature_cells", "warnings", "bounds"]
         }),
         "bench" => serde_json::json!({
             "usage": "vortex bench [--json]",
@@ -1861,7 +1878,7 @@ fn cmd_help_command(command: &str, json: bool) -> Result<i32, CliError> {
     Ok(EXIT_OK)
 }
 
-fn cmd_geometry_check(mesh: &Path, json: bool) -> Result<i32, CliError> {
+fn cmd_geometry_check(mesh: &Path, cell_size: Option<f64>, json: bool) -> Result<i32, CliError> {
     let json = json_output(json);
     let bytes = fs::read(mesh).map_err(|e| {
         CliError::invalid_with(
@@ -1872,7 +1889,7 @@ fn cmd_geometry_check(mesh: &Path, json: bool) -> Result<i32, CliError> {
         )
     })?;
     let name = mesh.to_string_lossy().to_string();
-    let geom = vortex_ir::parse_stl_bytes(&name, &bytes).map_err(|e| {
+    let q = vortex_geom::analyze_stl(&name, &bytes).map_err(|e| {
         CliError::invalid_with(
             "invalid_mesh",
             format!("failed to parse STL '{}': {e}", mesh.display()),
@@ -1880,57 +1897,77 @@ fn cmd_geometry_check(mesh: &Path, json: bool) -> Result<i32, CliError> {
             Some("export a valid binary or ASCII STL with at least one triangle".to_string()),
         )
     })?;
-    if geom.triangles.is_empty() {
-        return Err(CliError::invalid_with(
-            "invalid_mesh",
-            format!("STL '{}' contains no triangles", mesh.display()),
-            Some("mesh"),
-            Some("export a valid binary or ASCII STL".to_string()),
-        ));
-    }
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut min_z = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    let mut max_z = f64::NEG_INFINITY;
-    for tri in &geom.triangles {
-        for p in tri {
-            min_x = min_x.min(p.x);
-            min_y = min_y.min(p.y);
-            min_z = min_z.min(p.z);
-            max_x = max_x.max(p.x);
-            max_y = max_y.max(p.y);
-            max_z = max_z.max(p.z);
+    let mut warnings = q.warnings();
+    let min_feature_cells = match (cell_size, q.min_feature_length) {
+        (Some(cs), Some(feature)) => {
+            let cells = feature / cs;
+            if cells < 2.0 {
+                warnings.push(format!(
+                    "smallest triangle edge is {:.2} cells at cell size {}; use a smaller cell size or simplify the mesh",
+                    cells, cs
+                ));
+            }
+            Some(cells)
         }
-    }
+        _ => None,
+    };
     let payload = serde_json::json!({
         "schema_version": "2",
-        "valid": true,
+        "valid": q.valid(),
         "format": "stl",
         "bytes": bytes.len(),
-        "triangles": geom.triangles.len(),
+        "triangles": q.triangles,
+        "vertices": q.vertices,
+        "bodies": q.bodies,
+        "watertight": q.watertight,
+        "outward": q.outward,
+        "boundary_edges": q.boundary_edges,
+        "non_manifold_edges": q.non_manifold_edges,
+        "orientation_mismatch_edges": q.orientation_mismatch_edges,
+        "degenerate_triangles": q.degenerate_triangles,
+        "duplicate_faces": q.duplicate_faces,
+        "signed_volume": q.signed_volume,
+        "surface_area": q.surface_area,
+        "min_feature_length": q.min_feature_length,
+        "min_feature_cells": min_feature_cells,
+        "cell_size": cell_size,
         "bounds": {
-            "min": [min_x, min_y, min_z],
-            "max": [max_x, max_y, max_z]
+            "min": q.bounds_min,
+            "max": q.bounds_max
         },
-        "watertight_check": "not implemented in this release"
+        "warnings": warnings,
+        "watertight_check": "closed oriented manifold edge and winding check"
     });
     if json {
         println!("{}", compact_json(&payload)?);
     } else {
         println!(
-            "mesh: {} bytes, {} triangles, bounds min [{:.4}, {:.4}, {:.4}] max [{:.4}, {:.4}, {:.4}]",
+            "mesh: {} bytes, {} triangles, {} vertices, {} bodies, watertight {}, outward {}",
             bytes.len(),
-            geom.triangles.len(),
-            min_x,
-            min_y,
-            min_z,
-            max_x,
-            max_y,
-            max_z
+            q.triangles,
+            q.vertices,
+            q.bodies,
+            q.watertight,
+            q.outward
         );
-        println!("watertight check: not implemented in this release");
+        println!(
+            "edges: {} boundary, {} non-manifold, {} orientation mismatch; degenerate {} duplicate {}",
+            q.boundary_edges,
+            q.non_manifold_edges,
+            q.orientation_mismatch_edges,
+            q.degenerate_triangles,
+            q.duplicate_faces
+        );
+        println!(
+            "volume: {:.6e} area: {:.6e} min feature: {:?}",
+            q.signed_volume, q.surface_area, q.min_feature_length
+        );
+        if let Some(cells) = min_feature_cells {
+            println!("min feature cells: {:.2}", cells);
+        }
+        for warning in &warnings {
+            println!("WARNING: {warning}");
+        }
     }
     Ok(EXIT_OK)
 }
@@ -3148,6 +3185,7 @@ fn cmd_show_full(
                     "run_id": doc.summary.job_id,
                     "execution_outcome": doc.execution_outcome,
                     "verification": doc.verification,
+                    "confidence": doc.confidence,
                     "diagnostics": doc.diagnostics,
                     "deliverables": doc.deliverables,
                     "envelope": doc.envelope,
@@ -3232,9 +3270,15 @@ fn cmd_show_full(
     let mut residual_value: Option<f32> = None;
     let mut cd_value: Option<f32> = None;
     let mut cl_value: Option<f32> = None;
+    let mut confidence_value = serde_json::Value::Null;
     let mut next: Vec<serde_json::Value> = Vec::new();
     if result_path.exists() {
         let doc = read_result_file(&result_path)?;
+        confidence_value = doc
+            .confidence
+            .as_ref()
+            .and_then(|c| serde_json::to_value(c).ok())
+            .unwrap_or(serde_json::Value::Null);
         run_id = doc.summary.job_id.clone();
         case_id = doc.summary.case_id.clone();
         steps_completed = doc.summary.steps_completed;
@@ -3362,6 +3406,7 @@ fn cmd_show_full(
         "diagnostics": diagnostics,
         "suggested_actions": actions,
         "artifacts": artifacts,
+        "confidence": confidence_value,
         "eta": if eta.is_some() { serde_json::json!(eta) } else { serde_json::json!("unknown") },
         "approved": approved,
         "plan_hash": plan_hash_value,
@@ -3438,6 +3483,38 @@ fn render_report(doc: &ResultDocument) -> String {
         ));
     }
     out.push_str(&format!("\nCriterion: {}\n\n", doc.verification.criterion));
+    if let Some(c) = &doc.confidence {
+        out.push_str("## Confidence\n\n");
+        out.push_str(&format!("- Verdict: {}\n", c.verdict));
+        out.push_str(&format!(
+            "- Limiting checks: {}\n",
+            if c.limiting_checks.is_empty() {
+                "none".to_string()
+            } else {
+                c.limiting_checks.join(", ")
+            }
+        ));
+        out.push_str(&format!(
+            "- Unresolved warnings: {}\n",
+            if c.unresolved_warnings.is_empty() {
+                "none".to_string()
+            } else {
+                c.unresolved_warnings.join(", ")
+            }
+        ));
+        out.push_str(&format!("- Grid convergence: {}\n", c.grid_convergence));
+        out.push_str(&format!("- Benchmark status: {}\n", c.benchmark_status));
+        out.push_str(&format!("- Envelope status: {}\n", c.envelope_status));
+        out.push_str(&format!("- Model limits: {}\n", c.model_limits));
+        out.push_str(&format!(
+            "- Recorded overrides: {}\n\n",
+            if c.recorded_overrides.is_empty() {
+                "none".to_string()
+            } else {
+                c.recorded_overrides.join(", ")
+            }
+        ));
+    }
     out.push_str("## Diagnostics\n\n");
     if doc.diagnostics.is_empty() {
         out.push_str("None.\n\n");
@@ -3688,7 +3765,11 @@ fn dispatch(cmd: Command) -> Result<i32, CliError> {
             detail,
         } => cmd_show(&target, json, &detail),
         Command::Report { target, out, json } => cmd_report(&target, out, json),
-        Command::GeometryCheck { mesh, json } => cmd_geometry_check(&mesh, json),
+        Command::GeometryCheck {
+            mesh,
+            cell_size,
+            json,
+        } => cmd_geometry_check(&mesh, cell_size, json),
         Command::Bench { json } => cmd_bench(json),
         Command::Resume { target, json } => cmd_resume(&target, json),
         Command::Validate {

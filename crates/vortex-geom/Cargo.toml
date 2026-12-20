@@ -1,0 +1,8 @@
+[package]
+name = "vortex-geom"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+vortex-ir = { path = "../vortex-ir" }
+serde.workspace = true

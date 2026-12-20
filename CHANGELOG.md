@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (Phase 1 slice A, 2026-12-19)
+
+- New `vortex-geom` crate: welded-vertex triangle topology analysis (closed manifold edges, orientation consistency, degenerate triangles, duplicate faces, connected bodies, signed volume, surface area, bounds, minimum edge length).
+- `geometry check <mesh.stl> [--cell-size F]` now reports watertight, outward, edge defect counts, bodies, volume, area, min feature length and min feature cells with warnings; `--cell-size` flags meshes whose smallest feature is under two cells.
+- STL validation is fail-closed on watertightness and orientation: `mesh_not_watertight` and `mesh_inverted_orientation` are registered diagnostics; shipped `cad/sphere_d025.stl` validates as closed and outward (1524 triangles, volume 0.008121).
+- Result documents add a derived `confidence` block (verdict, limiting checks, unresolved warnings, grid convergence `not_assessed`, benchmark status `not_assessed`, envelope status, model limits, recorded overrides); `show`, `show --detail checks`, and `report` include it in a new Confidence section.
+- Tests: 7 mesh topology tests, cube/open-mesh CLI and validation tests, confidence assertions in v2 contract and report tests; 70 diagnostics registered.
+
 ## Unreleased (contract v2, 2026-12-19)
 
 - Control contract schema_version 2: JSON is the default when stdout is not a TTY; `--json` still accepted.

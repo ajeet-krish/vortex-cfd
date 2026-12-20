@@ -394,6 +394,8 @@ pub struct ResultDocument {
     #[serde(default)]
     pub verification: VerificationReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<ConfidenceReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_file: Option<String>,
     #[serde(default)]
     pub conventions: Option<Conventions>,
@@ -413,6 +415,19 @@ pub struct ResultDocument {
 
 fn result_schema_version() -> String {
     "2".to_string()
+}
+
+/// Confidence statement derived only from computed verification values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfidenceReport {
+    pub verdict: String,
+    pub limiting_checks: Vec<String>,
+    pub unresolved_warnings: Vec<String>,
+    pub grid_convergence: String,
+    pub benchmark_status: String,
+    pub envelope_status: String,
+    pub model_limits: String,
+    pub recorded_overrides: Vec<String>,
 }
 
 /// Bounded view used by `vortex result --summary`.

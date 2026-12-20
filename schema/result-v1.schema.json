@@ -201,6 +201,44 @@
         "error"
       ]
     },
+    "confidence": {
+      "type": "object",
+      "properties": {
+        "verdict": {
+          "type": "string"
+        },
+        "limiting_checks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unresolved_warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "grid_convergence": {
+          "type": "string"
+        },
+        "benchmark_status": {
+          "type": "string"
+        },
+        "envelope_status": {
+          "type": "string"
+        },
+        "model_limits": {
+          "type": "string"
+        },
+        "recorded_overrides": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "verification": {
       "type": "object",
       "required": [

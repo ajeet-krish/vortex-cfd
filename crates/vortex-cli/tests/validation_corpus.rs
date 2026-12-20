@@ -19,6 +19,33 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+fn cube_stl() -> String {
+    let faces: [[[i32; 3]; 3]; 12] = [
+        [[0, 0, 0], [0, 1, 0], [1, 1, 0]],
+        [[0, 0, 0], [1, 1, 0], [1, 0, 0]],
+        [[0, 0, 1], [1, 0, 1], [1, 1, 1]],
+        [[0, 0, 1], [1, 1, 1], [0, 1, 1]],
+        [[0, 0, 0], [1, 0, 0], [1, 0, 1]],
+        [[0, 0, 0], [1, 0, 1], [0, 0, 1]],
+        [[0, 1, 0], [0, 1, 1], [1, 1, 1]],
+        [[0, 1, 0], [1, 1, 1], [1, 1, 0]],
+        [[0, 0, 0], [0, 0, 1], [0, 1, 1]],
+        [[0, 0, 0], [0, 1, 1], [0, 1, 0]],
+        [[1, 0, 0], [1, 1, 0], [1, 1, 1]],
+        [[1, 0, 0], [1, 1, 1], [1, 0, 1]],
+    ];
+    let mut s = String::from("solid cube\n");
+    for face in faces {
+        s.push_str("facet normal 0 0 0\nouter loop\n");
+        for v in face {
+            s.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+        }
+        s.push_str("endloop\nendfacet\n");
+    }
+    s.push_str("endsolid cube\n");
+    s
+}
+
 fn base_2d() -> Value {
     json!({
         "id": "fixture-2d",
@@ -84,11 +111,7 @@ fn check(dir: &Path, name: &str, value: &Value) -> (i32, Value) {
 fn validation_corpus_of_twenty_fixtures() {
     let dir = temp_dir("twenty");
     let good_stl = dir.join("good.stl");
-    fs::write(
-        &good_stl,
-        "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n",
-    )
-    .unwrap();
+    fs::write(&good_stl, cube_stl()).unwrap();
     let bad_stl = dir.join("bad.stl");
     fs::write(&bad_stl, "this is not an stl file").unwrap();
 

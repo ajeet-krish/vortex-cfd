@@ -30,6 +30,7 @@ Use the CLI, not source reading: `capabilities`, `inspect`, `validate`, `plan`, 
 ## Layout
 
 - `crates/vortex-ir`: CaseDocument, geometry, BCs, field IR, resource estimator
+- `crates/vortex-geom`: mesh quality and topology checks
 - `crates/vortex-lbm`: GPU and CPU LBM, thermal, budget/pacing, GPU lock
 - `crates/vortex-compressible`: 3D compressible FVM
 - `crates/vortex-cli`: CLI and tests

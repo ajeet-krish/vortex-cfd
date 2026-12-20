@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 vortex-ir = { path = "../vortex-ir" }
+vortex-geom = { path = "../vortex-geom" }
 vortex-lbm = { path = "../vortex-lbm" }
 vortex-compressible = { path = "../vortex-compressible" }
 serde.workspace = true

@@ -31,9 +31,9 @@ use crate::checks::{
     plan_hash, resolve_envelope, write_history_plots, VerificationInputs,
 };
 use crate::contract::{
-    atomic_write, compact_json, is_safe_run_id, now_unix, ApprovalRecord, CliError, Conventions,
-    Diagnostic, HistoryRow, Manifest, Provenance, ResultDocument, EXIT_CANCELLED, EXIT_DIVERGED,
-    EXIT_OK,
+    atomic_write, compact_json, is_safe_run_id, now_unix, ApprovalRecord, CliError,
+    ConfidenceReport, Conventions, Diagnostic, HistoryRow, Manifest, Provenance, ResultDocument,
+    EXIT_CANCELLED, EXIT_DIVERGED, EXIT_OK,
 };
 use crate::job::{apply_job_budget, load_input, resolved_job, validate_input, Input};
 use crate::read_result_file;
@@ -1876,6 +1876,25 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         output_dir: target_dir.display().to_string(),
         budget: budget_summary.clone(),
     };
+    let confidence = ConfidenceReport {
+        verdict: verification.verdict.clone(),
+        limiting_checks: verification
+            .checks
+            .iter()
+            .filter(|c| !c.passed)
+            .map(|c| c.code.clone())
+            .collect(),
+        unresolved_warnings: diagnostics
+            .iter()
+            .filter(|d| d.severity == "warning")
+            .map(|d| d.code.clone())
+            .collect(),
+        grid_convergence: "not_assessed".to_string(),
+        benchmark_status: "not_assessed".to_string(),
+        envelope_status: envelope.status.clone(),
+        model_limits: envelope.limits.clone(),
+        recorded_overrides: verification.policy.overrides.clone(),
+    };
     let doc = ResultDocument {
         schema_version: "2".to_string(),
         summary,
@@ -1888,6 +1907,7 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         started_unix,
         execution_outcome,
         verification,
+        confidence: Some(confidence),
         history_file: Some("history.jsonl".to_string()),
         conventions: Some(conventions),
         deliverables,

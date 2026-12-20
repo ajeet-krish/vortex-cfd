@@ -8,6 +8,33 @@ use std::process::Command;
 
 use serde_json::{json, Value};
 
+fn cube_stl() -> String {
+    let faces: [[[i32; 3]; 3]; 12] = [
+        [[0, 0, 0], [0, 1, 0], [1, 1, 0]],
+        [[0, 0, 0], [1, 1, 0], [1, 0, 0]],
+        [[0, 0, 1], [1, 0, 1], [1, 1, 1]],
+        [[0, 0, 1], [1, 1, 1], [0, 1, 1]],
+        [[0, 0, 0], [1, 0, 0], [1, 0, 1]],
+        [[0, 0, 0], [1, 0, 1], [0, 0, 1]],
+        [[0, 1, 0], [0, 1, 1], [1, 1, 1]],
+        [[0, 1, 0], [1, 1, 1], [1, 1, 0]],
+        [[0, 0, 0], [0, 0, 1], [0, 1, 1]],
+        [[0, 0, 0], [0, 1, 1], [0, 1, 0]],
+        [[1, 0, 0], [1, 1, 0], [1, 1, 1]],
+        [[1, 0, 0], [1, 1, 1], [1, 0, 1]],
+    ];
+    let mut s = String::from("solid cube\n");
+    for face in faces {
+        s.push_str("facet normal 0 0 0\nouter loop\n");
+        for v in face {
+            s.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+        }
+        s.push_str("endloop\nendfacet\n");
+    }
+    s.push_str("endsolid cube\n");
+    s
+}
+
 fn vortex() -> Command {
     Command::new(env!("CARGO_BIN_EXE_vortex"))
 }
@@ -213,6 +240,7 @@ fn run_show_detail_levels_and_deterministic_report() {
     assert_eq!(s["checks_failed"], 1);
     assert!(s["first_failed_check"].is_string());
     assert_eq!(s["eta"], "unknown");
+    assert_eq!(s["confidence"]["verdict"], "not_converged");
     assert!(!s["next"].as_array().unwrap().is_empty());
 
     let checks = vortex()
@@ -253,6 +281,14 @@ fn run_show_detail_levels_and_deterministic_report() {
     assert_eq!(full.status.code(), Some(0));
     let full_doc: Value = serde_json::from_slice(&full.stdout).unwrap();
     assert!(full_doc["provenance"]["approval"]["plan_hash"] == hash);
+    assert_eq!(full_doc["confidence"]["verdict"], "not_converged");
+    assert!(full_doc["confidence"]["limiting_checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "residual_convergence"));
+    assert_eq!(full_doc["confidence"]["grid_convergence"], "not_assessed");
+    assert!(full_doc["confidence"]["recorded_overrides"].is_array());
 
     let report = vortex()
         .args(["report"])
@@ -270,6 +306,8 @@ fn run_show_detail_levels_and_deterministic_report() {
     assert!(text.starts_with("# vortex-cfd run report"));
     assert!(text.contains("## Verification checks"));
     assert!(text.contains("residual_convergence"));
+    assert!(text.contains("## Confidence"));
+    assert!(text.contains("Grid convergence: not_assessed"));
 
     let other = dir.join("client_report.md");
     let report2 = vortex()
@@ -353,24 +391,83 @@ fn default_run_is_deterministic_and_reuses_same_plan() {
 #[test]
 fn geometry_bench_resume_and_sweep_alias() {
     let dir = temp_dir("misc");
-    let stl = dir.join("tri.stl");
-    fs::write(
-        &stl,
-        "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n",
-    )
-    .unwrap();
+    let stl = dir.join("cube.stl");
+    fs::write(&stl, cube_stl()).unwrap();
     let geom = vortex()
         .args(["geometry", "check"])
         .arg(&stl)
-        .arg("--json")
+        .args(["--cell-size", "0.75", "--json"])
         .output()
         .unwrap();
     assert_eq!(geom.status.code(), Some(0));
     let g: Value = serde_json::from_slice(&geom.stdout).unwrap();
     assert_eq!(g["valid"], true);
-    assert_eq!(g["triangles"], 1);
+    assert_eq!(g["watertight"], true);
+    assert_eq!(g["outward"], true);
+    assert_eq!(g["triangles"], 12);
+    assert_eq!(g["bodies"], 1);
+    assert_eq!(g["boundary_edges"], 0);
     assert_eq!(g["format"], "stl");
+    assert!((g["signed_volume"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+    assert!(g["min_feature_cells"].as_f64().unwrap() > 1.0);
+    assert!(g["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w.as_str().unwrap().contains("cells")));
     assert!(geom.stdout.len() <= 2048);
+
+    // An open triangle parses but is reported as not watertight, and a job
+    // using it fails validation closed with mesh_not_watertight.
+    let open = dir.join("open.stl");
+    fs::write(
+        &open,
+        "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n",
+    )
+    .unwrap();
+    let open_report = vortex()
+        .args(["geometry", "check"])
+        .arg(&open)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(open_report.status.code(), Some(0));
+    let og: Value = serde_json::from_slice(&open_report.stdout).unwrap();
+    assert_eq!(og["valid"], false);
+    assert_eq!(og["watertight"], false);
+    assert_eq!(og["boundary_edges"], 3);
+    let open_job = json!({
+        "schema_version": "1",
+        "id": "open_mesh_job",
+        "case": {
+            "id": "open_mesh_case",
+            "name": "Open mesh",
+            "dimension": "D3",
+            "backend": "GpuLbm",
+            "grid": {"nx": 16, "ny": 16, "nz": 16, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "fluid": {"reynolds": 100.0, "mach": 0.05, "gamma": 1.4, "t_ref": 300.0, "u_inflow": 0.06},
+            "geometry": [{"id": "m", "name": "Open", "visible": true, "kind": {"MeshFile": {"path": open.to_string_lossy(), "format": "Stl"}}}],
+            "boundaries": [],
+            "wall_treatment": "FreeSlip"
+        },
+        "steps": 10
+    });
+    let open_job_path = dir.join("open_job.json");
+    fs::write(
+        &open_job_path,
+        serde_json::to_string_pretty(&open_job).unwrap(),
+    )
+    .unwrap();
+    let open_check = vortex()
+        .args(["check"])
+        .arg(&open_job_path)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(open_check.status.code(), Some(2));
+    let oc: Value = serde_json::from_slice(&open_check.stdout).unwrap();
+    assert_eq!(oc["valid"], false);
+    assert_eq!(oc["errors"][0]["code"], "mesh_not_watertight");
 
     let bad = dir.join("bad.stl");
     fs::write(&bad, "not an stl").unwrap();

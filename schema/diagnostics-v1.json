@@ -316,6 +316,28 @@
       "exit_code": null
     },
     {
+      "code": "mesh_inverted_orientation",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "STL normals point inward (negative signed volume)",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "reverse triangle winding so normals point outward",
+      "exit_code": 2
+    },
+    {
+      "code": "mesh_not_watertight",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "STL surface is not a closed, consistently oriented manifold",
+      "evidence_fields": [
+        "field"
+      ],
+      "suggested_action": "export a closed manifold STL; check holes, duplicate faces, non-manifold edges and triangle winding",
+      "exit_code": 2
+    },
+    {
       "code": "mesh_path_relative_to_input",
       "kind": "error",
       "severity": "error",

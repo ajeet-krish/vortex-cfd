@@ -1026,6 +1026,7 @@ dependencies = [
  "signal-hook-registry",
  "sysinfo",
  "vortex-compressible",
+ "vortex-geom",
  "vortex-ir",
  "vortex-lbm",
 ]
@@ -1038,6 +1039,14 @@ dependencies = [
  "serde",
  "vortex-ir",
  "vortex-lbm",
+]
+
+[[package]]
+name = "vortex-geom"
+version = "3.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "vortex-ir",
 ]
 
 [[package]]

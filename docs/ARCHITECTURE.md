@@ -1,9 +1,10 @@
 # Architecture
 
-vortex-cfd is a four-crate Cargo workspace plus a headless CLI and an agent-facing contract.
+vortex-cfd is a five-crate Cargo workspace plus a headless CLI and an agent-facing contract.
 
 ```text
 crates/vortex-ir -> CaseDocument, Grid, geometry, BCs, field snapshots, SolverTelemetry, resource estimator
+crates/vortex-geom -> triangle mesh topology: watertight/manifold/orientation checks, bounds, volume, area, feature size
 crates/vortex-lbm -> D2Q9/D3Q19 LBM (wgpu GPU + rayon CPU), MRT, Smagorinsky LES, thermal, budget/pacing, GPU lock, adapter probe
 crates/vortex-compressible -> 3D compressible FVM Euler solver (HLLC/MUSCL)
 crates/vortex-cli -> commands, schemas, approval, verification, diagnostics, provenance, benchmarks, history plots
