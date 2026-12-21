@@ -528,8 +528,7 @@ fn geometry_bench_resume_and_sweep_alias() {
         .unwrap();
     assert_eq!(resume.status.code(), Some(2));
     let r: Value = serde_json::from_slice(&resume.stdout).unwrap();
-    assert_eq!(r["error"]["code"], "resume_unsupported");
-    assert!(r["error"]["next"][0]["cmd"].is_string());
+    assert_eq!(r["error"]["code"], "result_not_found");
 
     let job = json!({
         "schema_version": "1",

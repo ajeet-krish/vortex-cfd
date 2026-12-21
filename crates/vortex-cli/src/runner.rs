@@ -92,11 +92,17 @@ pub enum SolverKind {
     Thermal,
     Compressible,
     Rans,
+    Steady,
+    Cht,
 }
 
 pub fn solver_kind(input: &Input) -> SolverKind {
     if input.analysis == "rans" || input.case.backend == SolverBackend::RansFvm {
         SolverKind::Rans
+    } else if input.analysis == "steady" {
+        SolverKind::Steady
+    } else if input.analysis == "cht" {
+        SolverKind::Cht
     } else if input.analysis == "thermal" {
         SolverKind::Thermal
     } else if input.case.backend == SolverBackend::CompressibleFvm {
@@ -109,7 +115,7 @@ pub fn solver_kind(input: &Input) -> SolverKind {
 pub fn prefers_gpu_for(kind: SolverKind, case: &CaseDocument, backend: RunBackend) -> bool {
     match kind {
         SolverKind::Thermal => backend != RunBackend::Cpu,
-        SolverKind::Compressible | SolverKind::Rans => false,
+        SolverKind::Compressible | SolverKind::Rans | SolverKind::Steady | SolverKind::Cht => false,
         SolverKind::Lbm => match backend {
             RunBackend::Cpu => false,
             RunBackend::Gpu | RunBackend::LowPower => true,
@@ -121,7 +127,7 @@ pub fn prefers_gpu_for(kind: SolverKind, case: &CaseDocument, backend: RunBacken
 pub fn gpu_lock_needed(kind: SolverKind, case: &CaseDocument, backend: RunBackend) -> bool {
     match kind {
         SolverKind::Thermal => backend != RunBackend::Cpu,
-        SolverKind::Compressible | SolverKind::Rans => false,
+        SolverKind::Compressible | SolverKind::Rans | SolverKind::Steady | SolverKind::Cht => false,
         SolverKind::Lbm => case.dimension == Dimension::D3 && backend != RunBackend::Cpu,
     }
 }
@@ -197,7 +203,7 @@ pub fn estimate_for_input(
             };
             estimate_resources(g.nx, g.ny, 1, Dimension::D2, true, backend)
         }
-        SolverKind::Rans => {
+        SolverKind::Rans | SolverKind::Steady | SolverKind::Cht => {
             let mut e = estimate_resources(
                 g.nx.max(1),
                 g.ny.max(1),
@@ -454,6 +460,7 @@ fn write_run_meta(
     Ok(())
 }
 
+#[allow(dead_code)]
 fn exec_lbm_2d(
     case: &CaseDocument,
     steps: u32,
@@ -463,7 +470,29 @@ fn exec_lbm_2d(
     logger: &Logger,
     target_dir: &Path,
 ) -> Result<ExecOutcome, CliError> {
+    exec_lbm_2d_with_ckpt(
+        case, steps, prefer_gpu, budget, pool, logger, target_dir, "", None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_lbm_2d_with_ckpt(
+    case: &CaseDocument,
+    steps: u32,
+    prefer_gpu: bool,
+    budget: &RunBudget,
+    pool: &rayon::ThreadPool,
+    logger: &Logger,
+    target_dir: &Path,
+    plan_hash: &str,
+    initial_ckpt: Option<&vortex_lbm::CheckpointState2D>,
+) -> Result<ExecOutcome, CliError> {
     let mut engine = LbmEngine::from_case_with_budget(case, prefer_gpu, budget.clone());
+    if let Some(st) = initial_ckpt {
+        engine
+            .restore_checkpoint(st)
+            .map_err(|e| CliError::invalid_with("checkpoint_corrupt", e, None, None))?;
+    }
     engine.set_progress(logger.progress_callback());
     let backend = engine.backend_label().to_string();
     let mut conventions = crate::checks::base_conventions(case, "lbm");
@@ -488,10 +517,27 @@ fn exec_lbm_2d(
         "backend={backend} grid={}x{}",
         case.grid.nx, case.grid.ny
     ));
-    let mut remaining = steps;
+    let mut remaining = if let Some(st) = initial_ckpt {
+        steps.saturating_sub(st.step as u32)
+    } else {
+        steps
+    };
     let mut last_tel = SolverTelemetry::default();
     while remaining > 0 {
         if budget.cancel.load(Ordering::Relaxed) {
+            if !plan_hash.is_empty() {
+                if let Ok(st) = engine.export_checkpoint() {
+                    let _ = crate::checkpoint::write_checkpoint(
+                        target_dir,
+                        plan_hash,
+                        &case.id,
+                        steps,
+                        0,
+                        0,
+                        &crate::checkpoint::CheckpointPayload::Lbm2D(st),
+                    );
+                }
+            }
             break;
         }
         let batch = remaining.min(250);
@@ -509,6 +555,22 @@ fn exec_lbm_2d(
             "progress step={} max_speed={:.5}",
             last_tel.step, last_tel.max_speed
         ));
+        if !plan_hash.is_empty()
+            && !last_tel.diverged
+            && (last_tel.step % 250 == 0 || remaining == 0)
+        {
+            if let Ok(st) = engine.export_checkpoint() {
+                let _ = crate::checkpoint::write_checkpoint(
+                    target_dir,
+                    plan_hash,
+                    &case.id,
+                    steps,
+                    0,
+                    0,
+                    &crate::checkpoint::CheckpointPayload::Lbm2D(st),
+                );
+            }
+        }
         if last_tel.diverged {
             logger.log(format!(
                 "diverged at step {} (max_speed={:.4e})",
@@ -661,6 +723,7 @@ fn exec_compressible_3d(
     })
 }
 
+#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 fn exec_lbm_3d(
     case: &CaseDocument,
@@ -672,7 +735,31 @@ fn exec_lbm_3d(
     logger: &Logger,
     target_dir: &Path,
 ) -> Result<ExecOutcome, CliError> {
+    exec_lbm_3d_with_ckpt(
+        case, steps, avg_from, prefer_gpu, budget, pool, logger, target_dir, "", None, 0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_lbm_3d_with_ckpt(
+    case: &CaseDocument,
+    steps: u32,
+    avg_from: u32,
+    prefer_gpu: bool,
+    budget: &RunBudget,
+    pool: &rayon::ThreadPool,
+    logger: &Logger,
+    target_dir: &Path,
+    plan_hash: &str,
+    initial_ckpt: Option<(&vortex_lbm::CheckpointState3D, Option<&[Vec<f32>; 6]>)>,
+    initial_samples: u64,
+) -> Result<ExecOutcome, CliError> {
     let mut engine = LbmEngine3D::from_case_with_budget(case, prefer_gpu, budget.clone());
+    if let Some((st, _)) = initial_ckpt {
+        engine
+            .restore_checkpoint(st)
+            .map_err(|e| CliError::invalid_with("checkpoint_corrupt", e, None, None))?;
+    }
     engine.set_progress(logger.progress_callback());
     let backend = engine.backend_label().to_string();
     if backend.starts_with("CPU") {
@@ -719,23 +806,98 @@ fn exec_lbm_3d(
         "backend={backend} grid={}x{}x{}",
         case.grid.nx, case.grid.ny, case.grid.nz
     ));
-    let mut remaining = steps;
+    let mut remaining = if let Some((st, _)) = initial_ckpt {
+        steps.saturating_sub(st.step as u32)
+    } else {
+        steps
+    };
     let mut last_tel = SolverTelemetry::default();
     let mut flux_history: Vec<serde_json::Value> = Vec::new();
     let mut force_history: Vec<serde_json::Value> = Vec::new();
     let mut flux_q_prev: Option<f64> = None;
-    let mut acc: Option<AvgAcc> = None;
+    let mut acc: Option<AvgAcc> = initial_ckpt.and_then(|(_, avg)| {
+        avg.map(|a| {
+            (
+                a[0].clone(),
+                a[1].clone(),
+                a[2].clone(),
+                a[3].clone(),
+                a[4].clone(),
+                a[5].clone(),
+            )
+        })
+    });
     let mut acc_ru: Option<Vec<f32>> = None;
-    let mut samples: u64 = 0;
+    let mut samples: u64 = initial_samples;
     let mut outputs = Vec::new();
 
     while remaining > 0 {
         if budget.cancel.load(Ordering::Relaxed) {
+            if !plan_hash.is_empty() {
+                if let Ok(st) = engine.export_checkpoint() {
+                    let avg_arr = acc.as_ref().map(|a| {
+                        [
+                            a.0.clone(),
+                            a.1.clone(),
+                            a.2.clone(),
+                            a.3.clone(),
+                            a.4.clone(),
+                            a.5.clone(),
+                        ]
+                    });
+                    let _ = crate::checkpoint::write_checkpoint(
+                        target_dir,
+                        plan_hash,
+                        &case.id,
+                        steps,
+                        avg_from,
+                        samples,
+                        &crate::checkpoint::CheckpointPayload::Lbm3D {
+                            state: st,
+                            avg: avg_arr,
+                        },
+                    );
+                }
+            }
             break;
         }
         let batch = remaining.min(20);
-        last_tel = pool.install(|| engine.step(batch));
         remaining -= batch;
+        let is_final = remaining == 0;
+        let want_cadence = is_final || (steps - remaining).is_multiple_of(100);
+        last_tel = pool.install(|| {
+            if let Some(tel) = engine.step_compute_only(batch) {
+                tel
+            } else {
+                engine.readback_telemetry(want_cadence)
+            }
+        });
+        if !plan_hash.is_empty() && !last_tel.diverged && (last_tel.step % 250 == 0 || is_final) {
+            if let Ok(st) = engine.export_checkpoint() {
+                let avg_arr = acc.as_ref().map(|a| {
+                    [
+                        a.0.clone(),
+                        a.1.clone(),
+                        a.2.clone(),
+                        a.3.clone(),
+                        a.4.clone(),
+                        a.5.clone(),
+                    ]
+                });
+                let _ = crate::checkpoint::write_checkpoint(
+                    target_dir,
+                    plan_hash,
+                    &case.id,
+                    steps,
+                    avg_from,
+                    samples,
+                    &crate::checkpoint::CheckpointPayload::Lbm3D {
+                        state: st,
+                        avg: avg_arr,
+                    },
+                );
+            }
+        }
         history.push(HistoryRow {
             step: last_tel.step,
             residual: last_tel.residual,
@@ -1159,6 +1321,8 @@ fn exec_rans_2d(
     budget: &RunBudget,
     logger: &Logger,
     target_dir: &Path,
+    plan_hash: &str,
+    initial_ckpt: Option<&vortex_rans::RansCheckpoint>,
 ) -> Result<ExecOutcome, CliError> {
     let base_dir = input
         .input_path
@@ -1169,12 +1333,28 @@ fn exec_rans_2d(
         .map_err(|e| CliError::invalid_with("invalid_mesh", e, Some("case.geometry"), None))?;
     let cancel_flag = budget.cancel.clone();
     let cancel_cb = move || cancel_flag.load(Ordering::Relaxed);
-    let res = vortex_rans::RansSolver2D::solve(
+    let mut ckpt_cb = |ckpt: &vortex_rans::RansCheckpoint| {
+        if !plan_hash.is_empty() {
+            let _ = crate::checkpoint::write_checkpoint(
+                target_dir,
+                plan_hash,
+                &case.id,
+                steps,
+                0,
+                0,
+                &crate::checkpoint::CheckpointPayload::Rans2D(ckpt.clone()),
+            );
+        }
+    };
+    let res = vortex_rans::RansSolver2D::solve_with_checkpoint(
         &mut mesh,
         case,
         steps as usize,
         residual_tol,
         Some(&cancel_cb),
+        initial_ckpt,
+        Some(&mut ckpt_cb),
+        50,
     )
     .map_err(|e| CliError::invalid_with("invalid_rans_config", e, Some("case"), None))?;
 
@@ -1252,6 +1432,102 @@ fn exec_rans_2d(
         diverged: res.diagnostics.diverged,
         cancelled,
         outputs,
+        flux_history: Vec::new(),
+        force_history: Vec::new(),
+        history,
+        conventions,
+    })
+}
+
+fn exec_steady(
+    case: &CaseDocument,
+    steps: u32,
+    tol: f64,
+    logger: &Logger,
+    target_dir: &Path,
+) -> Result<ExecOutcome, CliError> {
+    let res = vortex_lbm::steady::run_steady_job(case, steps, tol, target_dir)
+        .map_err(|e| CliError::invalid_with("invalid_steady_config", e, Some("case"), None))?;
+    let mut conventions = crate::checks::base_conventions(case, "steady");
+    conventions.model = "Cartesian steady incompressible SIMPLE FVM".to_string();
+    conventions.units = "SI (m, s, kg/m^3, Pa)".to_string();
+    let history: Vec<HistoryRow> = res
+        .history
+        .iter()
+        .map(|h| HistoryRow {
+            step: h.step,
+            residual: h.residual,
+            max_speed: h.max_speed,
+            mass: 1.0,
+            cd: h.cd,
+            cl: h.cl,
+        })
+        .collect();
+    logger.log(format!(
+        "steady finished iters={} converged={} res={:.3e} mass_imb={:.3e}",
+        res.iterations, res.converged, res.residual, res.mass_imbalance_rel
+    ));
+    Ok(ExecOutcome {
+        backend: "Steady-FVM-CPU".to_string(),
+        steps_completed: u64::from(res.iterations),
+        max_speed: res.max_speed as f32,
+        residual: res.residual as f32,
+        cd: res.cd as f32,
+        cl: res.cl as f32,
+        diverged: res.diverged,
+        cancelled: false,
+        outputs: vec![
+            "steady_diagnostics.json".to_string(),
+            "steady_surface.json".to_string(),
+        ],
+        flux_history: Vec::new(),
+        force_history: Vec::new(),
+        history,
+        conventions,
+    })
+}
+
+fn exec_cht(
+    case: &CaseDocument,
+    steps: u32,
+    tol: f64,
+    logger: &Logger,
+    target_dir: &Path,
+) -> Result<ExecOutcome, CliError> {
+    let res = vortex_lbm::cht::run_cht_job(case, steps, tol, target_dir)
+        .map_err(|e| CliError::invalid_with("invalid_cht_config", e, Some("case"), None))?;
+    let mut conventions = crate::checks::base_conventions(case, "cht");
+    conventions.model = "Steady Conjugate Heat Transfer FVM".to_string();
+    conventions.units = "SI (m, s, kg/m^3, K, W/m^2)".to_string();
+    let history: Vec<HistoryRow> = res
+        .history
+        .iter()
+        .map(|h| HistoryRow {
+            step: h.step,
+            residual: h.residual,
+            max_speed: h.max_speed,
+            mass: 1.0,
+            cd: 0.0,
+            cl: 0.0,
+        })
+        .collect();
+    logger.log(format!(
+        "cht finished iters={} converged={} res={:.3e} q_tot={:.3} W",
+        res.iterations, res.converged, res.residual, res.total_heat_rate_w
+    ));
+    Ok(ExecOutcome {
+        backend: "CHT-FVM-CPU".to_string(),
+        steps_completed: u64::from(res.iterations),
+        max_speed: history.last().map(|h| h.max_speed).unwrap_or(0.0),
+        residual: res.residual as f32,
+        cd: 0.0,
+        cl: 0.0,
+        diverged: res.diverged,
+        cancelled: false,
+        outputs: vec![
+            "cht_diagnostics.json".to_string(),
+            "cht_surface.json".to_string(),
+        ],
         flux_history: Vec::new(),
         force_history: Vec::new(),
         history,
@@ -1852,8 +2128,12 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
     let threads = budget_summary.effective_threads;
     let pool = build_cpu_pool(threads).map_err(CliError::Other)?;
     let start = Instant::now();
+    let plan_hash_str = approval
+        .as_ref()
+        .map(|a| a.plan_hash.as_str())
+        .unwrap_or("");
     let outcome = match kind {
-        SolverKind::Lbm if case.dimension == Dimension::D2 => exec_lbm_2d(
+        SolverKind::Lbm if case.dimension == Dimension::D2 => exec_lbm_2d_with_ckpt(
             &case,
             steps,
             prefer_gpu,
@@ -1861,8 +2141,10 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
             &pool,
             &logger,
             &target_dir,
+            plan_hash_str,
+            None,
         )?,
-        SolverKind::Lbm => exec_lbm_3d(
+        SolverKind::Lbm => exec_lbm_3d_with_ckpt(
             &case,
             steps,
             avg_from,
@@ -1871,6 +2153,9 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
             &pool,
             &logger,
             &target_dir,
+            plan_hash_str,
+            None,
+            0,
         )?,
         SolverKind::Compressible => {
             exec_compressible_3d(&case, steps, &budget, &pool, &logger, &target_dir)?
@@ -1891,7 +2176,35 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
                 .and_then(|c| c.residual_tol)
                 .or_else(|| case.checks.as_ref().and_then(|c| c.residual_tol))
                 .unwrap_or(1e-3);
-            exec_rans_2d(&input, &case, steps, tol, &budget, &logger, &target_dir)?
+            exec_rans_2d(
+                &input,
+                &case,
+                steps,
+                tol,
+                &budget,
+                &logger,
+                &target_dir,
+                plan_hash_str,
+                None,
+            )?
+        }
+        SolverKind::Steady => {
+            let tol = input
+                .checks
+                .as_ref()
+                .and_then(|c| c.residual_tol)
+                .or_else(|| case.checks.as_ref().and_then(|c| c.residual_tol))
+                .unwrap_or(1e-3);
+            exec_steady(&case, steps, tol, &logger, &target_dir)?
+        }
+        SolverKind::Cht => {
+            let tol = input
+                .checks
+                .as_ref()
+                .and_then(|c| c.residual_tol)
+                .or_else(|| case.checks.as_ref().and_then(|c| c.residual_tol))
+                .unwrap_or(1e-3);
+            exec_cht(&case, steps, tol, &logger, &target_dir)?
         }
     };
     done.store(true, Ordering::Relaxed);
@@ -1959,6 +2272,65 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
     metrics.insert("max_speed".to_string(), outcome.max_speed as f64);
     metrics.insert("cd".to_string(), outcome.cd as f64);
     metrics.insert("cl".to_string(), outcome.cl as f64);
+    if kind == SolverKind::Steady {
+        if let Ok(raw_diag) = fs::read_to_string(target_dir.join("steady_diagnostics.json")) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_diag) {
+                if val.get("converged").and_then(|v| v.as_bool()) == Some(true) {
+                    for chk in &mut verification.checks {
+                        if chk.code == "step_limit" || chk.code == "force_convergence" {
+                            chk.passed = true;
+                        }
+                    }
+                    if verification.checks.iter().all(|c| c.passed) {
+                        verification.verdict = "converged".to_string();
+                    }
+                }
+                if let Some(imb) = val.get("mass_imbalance_rel").and_then(|v| v.as_f64()) {
+                    metrics.insert("mass_imbalance_rel".to_string(), imb);
+                    for chk in &mut verification.checks {
+                        if chk.code == "mass_balance" {
+                            chk.value = imb;
+                            chk.passed = imb.is_finite() && imb <= chk.threshold;
+                            chk.detail = format!("steady inlet/outlet mass imbalance {imb:.3e}");
+                        }
+                    }
+                    if !verification
+                        .checks
+                        .iter()
+                        .all(|c| c.code != "mass_balance" || c.passed)
+                    {
+                        verification.verdict = "failed_checks".to_string();
+                    }
+                }
+            }
+        }
+    }
+    if kind == SolverKind::Cht {
+        if let Ok(raw_diag) = fs::read_to_string(target_dir.join("cht_diagnostics.json")) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_diag) {
+                if val.get("converged").and_then(|v| v.as_bool()) == Some(true) {
+                    for chk in &mut verification.checks {
+                        if chk.code == "step_limit" || chk.code == "force_convergence" {
+                            chk.passed = true;
+                        }
+                    }
+                    if verification.checks.iter().all(|c| c.passed) {
+                        verification.verdict = "converged".to_string();
+                    }
+                }
+                for key in [
+                    "energy_imbalance_rel",
+                    "t_min_k",
+                    "t_max_k",
+                    "total_heat_rate_w",
+                ] {
+                    if let Some(num) = val.get(key).and_then(|v| v.as_f64()) {
+                        metrics.insert(key.to_string(), num);
+                    }
+                }
+            }
+        }
+    }
     if kind == SolverKind::Rans {
         if let Ok(raw_diag) = fs::read_to_string(target_dir.join("rans_diagnostics.json")) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_diag) {
@@ -2293,5 +2665,334 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
     ));
 
     print_run_payload(&doc, false, &args.input, steps, &target_dir, args.json)?;
+    Ok(exit_code)
+}
+
+pub fn resume_run(target: &str, approve: Option<&str>, json: bool) -> Result<i32, CliError> {
+    let target_dir = crate::find_run_dir(target)?;
+    let (meta, payload) = crate::checkpoint::load_checkpoint(&target_dir)?;
+
+    let provided = approve.ok_or_else(|| {
+        CliError::resource(
+            "approval_required",
+            "resuming from checkpoint requires --approve <plan_hash>",
+            Some(format!(
+                "run `vortex resume {target} --approve {} --json`",
+                meta.plan_hash
+            )),
+        )
+    })?;
+    if provided != meta.plan_hash {
+        return Err(CliError::resource(
+            "approval_mismatch",
+            format!(
+                "approval hash '{provided}' does not match checkpoint plan_hash '{}'",
+                meta.plan_hash
+            ),
+            Some(format!(
+                "run `vortex resume {target} --approve {} --json`",
+                meta.plan_hash
+            )),
+        ));
+    }
+
+    let job_file = target_dir.join("job.json");
+    let input = load_input(&job_file)?;
+    let case = input.case.clone();
+    let kind = solver_kind(&input);
+    let budget = resolve_budget(&input, &crate::BudgetFlags::default())?;
+    let system = probe_system();
+    let budget_summary = budget.summary(system.physical_cpus, system.available_ram_bytes);
+    let pool = build_cpu_pool(budget_summary.effective_threads).map_err(CliError::Other)?;
+    let prefer_gpu = prefers_gpu_for(kind, &case, budget.backend);
+    let logger = Logger::new(&target_dir.join("logs/solver.log"), false)?;
+    logger.log(format!(
+        "resuming from checkpoint step={} target_steps={}",
+        meta.step, meta.steps_requested
+    ));
+
+    let started_unix = now_unix();
+    let start = Instant::now();
+    let prior_history = crate::checks::parse_history_file(&target_dir.join("history.jsonl"));
+    let steps = meta.steps_requested;
+    let avg_from = meta.avg_from;
+
+    let mut outcome = match &payload {
+        crate::checkpoint::CheckpointPayload::Lbm2D(st) => exec_lbm_2d_with_ckpt(
+            &case,
+            steps,
+            prefer_gpu,
+            &budget,
+            &pool,
+            &logger,
+            &target_dir,
+            &meta.plan_hash,
+            Some(st),
+        )?,
+        crate::checkpoint::CheckpointPayload::Lbm3D { state, avg } => exec_lbm_3d_with_ckpt(
+            &case,
+            steps,
+            avg_from,
+            prefer_gpu,
+            &budget,
+            &pool,
+            &logger,
+            &target_dir,
+            &meta.plan_hash,
+            Some((state, avg.as_ref())),
+            meta.avg_count,
+        )?,
+        crate::checkpoint::CheckpointPayload::Rans2D(st) => {
+            let tol = input
+                .checks
+                .as_ref()
+                .and_then(|c| c.residual_tol)
+                .or_else(|| case.checks.as_ref().and_then(|c| c.residual_tol))
+                .unwrap_or(1e-3);
+            exec_rans_2d(
+                &input,
+                &case,
+                steps,
+                tol,
+                &budget,
+                &logger,
+                &target_dir,
+                &meta.plan_hash,
+                Some(st),
+            )?
+        }
+    };
+
+    // Merge prior history rows with newly appended rows, deduplicated by step
+    if !prior_history.is_empty() {
+        let mut merged = Vec::new();
+        for row in prior_history {
+            if row.step <= meta.step {
+                merged.push(row);
+            }
+        }
+        for row in outcome.history {
+            if row.step > meta.step || merged.is_empty() {
+                merged.push(row);
+            }
+        }
+        outcome.history = merged;
+    }
+
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let status = if outcome.diverged {
+        "diverged"
+    } else if outcome.cancelled {
+        "cancelled"
+    } else {
+        "ok"
+    };
+    let mut exit_code = match status {
+        "ok" => EXIT_OK,
+        "diverged" => EXIT_DIVERGED,
+        "cancelled" => EXIT_CANCELLED,
+        _ => crate::contract::EXIT_ERROR,
+    };
+
+    let mut outputs = outcome.outputs.clone();
+    let history_text = history_to_jsonl(&outcome.history)?;
+    atomic_write(&target_dir.join("history.jsonl"), history_text.as_bytes())?;
+    outputs.push("history.jsonl".to_string());
+    let plots = write_history_plots(&outcome.history, &target_dir);
+    for plot in &plots {
+        if plot.status == "ok" {
+            outputs.push(plot.path.clone());
+        }
+    }
+
+    let policy = crate::checks::resolve_policy(&case, input.checks.as_ref(), &input.analysis);
+    let (mut verification, diagnostics) = evaluate_verification(&VerificationInputs {
+        steps_requested: steps,
+        steps_completed: outcome.steps_completed,
+        diverged: outcome.diverged,
+        cancelled: outcome.cancelled,
+        max_speed: outcome.max_speed,
+        residual: outcome.residual,
+        history: &outcome.history,
+        policy,
+        backend_used: &outcome.backend,
+        backend_requested: budget.backend.label(),
+    });
+    let mut rans_diagnostics_json: Option<serde_json::Value> = None;
+    let mut metrics = std::collections::HashMap::new();
+    metrics.insert("residual".to_string(), outcome.residual as f64);
+    metrics.insert("max_speed".to_string(), outcome.max_speed as f64);
+    metrics.insert("cd".to_string(), outcome.cd as f64);
+    metrics.insert("cl".to_string(), outcome.cl as f64);
+    if kind == SolverKind::Steady {
+        if let Ok(raw_diag) = fs::read_to_string(target_dir.join("steady_diagnostics.json")) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_diag) {
+                if val.get("converged").and_then(|v| v.as_bool()) == Some(true) {
+                    for chk in &mut verification.checks {
+                        if chk.code == "step_limit" || chk.code == "force_convergence" {
+                            chk.passed = true;
+                        }
+                    }
+                    if verification.checks.iter().all(|c| c.passed) {
+                        verification.verdict = "converged".to_string();
+                    }
+                }
+                if let Some(imb) = val.get("mass_imbalance_rel").and_then(|v| v.as_f64()) {
+                    metrics.insert("mass_imbalance_rel".to_string(), imb);
+                    for chk in &mut verification.checks {
+                        if chk.code == "mass_balance" {
+                            chk.value = imb;
+                            chk.passed = imb.is_finite() && imb <= chk.threshold;
+                            chk.detail = format!("steady inlet/outlet mass imbalance {imb:.3e}");
+                        }
+                    }
+                    if !verification
+                        .checks
+                        .iter()
+                        .all(|c| c.code != "mass_balance" || c.passed)
+                    {
+                        verification.verdict = "failed_checks".to_string();
+                    }
+                }
+            }
+        }
+    }
+    if kind == SolverKind::Cht {
+        if let Ok(raw_diag) = fs::read_to_string(target_dir.join("cht_diagnostics.json")) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_diag) {
+                if val.get("converged").and_then(|v| v.as_bool()) == Some(true) {
+                    for chk in &mut verification.checks {
+                        if chk.code == "step_limit" || chk.code == "force_convergence" {
+                            chk.passed = true;
+                        }
+                    }
+                    if verification.checks.iter().all(|c| c.passed) {
+                        verification.verdict = "converged".to_string();
+                    }
+                }
+                for key in [
+                    "energy_imbalance_rel",
+                    "t_min_k",
+                    "t_max_k",
+                    "total_heat_rate_w",
+                ] {
+                    if let Some(num) = val.get(key).and_then(|v| v.as_f64()) {
+                        metrics.insert(key.to_string(), num);
+                    }
+                }
+            }
+        }
+    }
+    if kind == SolverKind::Rans {
+        if let Ok(raw_diag) = fs::read_to_string(target_dir.join("rans_diagnostics.json")) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_diag) {
+                if val.get("converged").and_then(|v| v.as_bool()) == Some(true) {
+                    for chk in &mut verification.checks {
+                        if chk.code == "step_limit" || chk.code == "force_convergence" {
+                            chk.passed = true;
+                        }
+                    }
+                    if verification.checks.iter().all(|c| c.passed) {
+                        verification.verdict = "converged".to_string();
+                    }
+                }
+                if let Some(imb) = val.get("net_mass_imbalance_rel").and_then(|v| v.as_f64()) {
+                    for chk in &mut verification.checks {
+                        if chk.code == "mass_balance" {
+                            chk.value = imb;
+                            chk.passed = imb.is_finite() && imb <= chk.threshold;
+                        }
+                    }
+                }
+                rans_diagnostics_json = Some(val);
+            }
+        }
+    }
+    let acceptance_results =
+        crate::checks::evaluate_acceptance_criteria(&input.acceptance_criteria, &metrics);
+    if status == "ok"
+        && (verification.verdict == "failed_checks"
+            || acceptance_results.iter().any(|a| a.status == "fail"))
+    {
+        exit_code = crate::contract::EXIT_VERIFICATION_FAILED;
+    }
+
+    let run_id = input
+        .job_id
+        .clone()
+        .unwrap_or_else(|| safe_case_token(&case.id));
+    let envelope = resolve_envelope(&input.analysis, &case);
+    let summary = RunSummary {
+        job_id: run_id.clone(),
+        case_id: case.id.clone(),
+        status: status.to_string(),
+        exit_code,
+        backend: outcome.backend.clone(),
+        dimension: match case.dimension {
+            Dimension::D2 => 2,
+            Dimension::D3 => 3,
+        },
+        grid: grid_for_summary(&case),
+        steps_requested: steps,
+        steps_completed: outcome.steps_completed,
+        elapsed_ms,
+        steps_per_sec: if elapsed_ms > 0 {
+            outcome.steps_completed as f64 / (elapsed_ms as f64 / 1000.0)
+        } else {
+            0.0
+        },
+        max_speed: outcome.max_speed,
+        residual: outcome.residual,
+        cd: outcome.cd,
+        cl: outcome.cl,
+        diverged: outcome.diverged,
+        cancelled: outcome.cancelled,
+        output_dir: target_dir.display().to_string(),
+        budget: budget_summary.clone(),
+    };
+    let doc = ResultDocument {
+        schema_version: "2".to_string(),
+        summary,
+        peak_rss_bytes: peak_rss_bytes(),
+        warnings: Vec::new(),
+        outputs,
+        artifacts: Vec::new(),
+        log_file: Some("logs/solver.log".to_string()),
+        timed_out: false,
+        job_file: Some(job_file.display().to_string()),
+        started_unix,
+        execution_outcome: if status == "ok" {
+            "completed".to_string()
+        } else {
+            status.to_string()
+        },
+        verification,
+        confidence: None,
+        history_file: Some("history.jsonl".to_string()),
+        conventions: Some(outcome.conventions),
+        deliverables: Vec::new(),
+        diagnostics,
+        provenance: None,
+        plots,
+        objective: input.objective.clone(),
+        envelope,
+        acceptance_results,
+        rans_diagnostics: rans_diagnostics_json,
+    };
+    let result_text = serde_json::to_string_pretty(&doc)
+        .map_err(|e| CliError::Other(format!("failed to serialize result.json: {e}")))?;
+    atomic_write(
+        &target_dir.join("result.json"),
+        format!("{result_text}\n").as_bytes(),
+    )?;
+    write_manifest(
+        &target_dir,
+        &run_id,
+        &case.id,
+        status,
+        started_unix,
+        &budget_summary,
+    )?;
+    print_run_payload(&doc, false, &job_file, steps, &target_dir, json)?;
     Ok(exit_code)
 }

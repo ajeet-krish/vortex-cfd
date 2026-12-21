@@ -1161,16 +1161,15 @@ pub fn validate_input(input: &Input) -> ValidationReport {
             Some("set a non-empty id"),
         ));
     }
-    if input.analysis != "lbm"
-        && input.analysis != "thermal"
-        && input.analysis != "rans"
-        && input.analysis != "fsi_export"
-    {
+    if !matches!(
+        input.analysis.as_str(),
+        "lbm" | "thermal" | "rans" | "steady" | "cht" | "fsi_export"
+    ) {
         errors.push(issue(
             "unsupported_analysis",
             format!("unsupported analysis '{}'", input.analysis),
             Some("analysis"),
-            Some("use \"lbm\", \"thermal\", \"rans\" or \"fsi_export\""),
+            Some("use \"lbm\", \"thermal\", \"rans\", \"steady\", \"cht\" or \"fsi_export\""),
         ));
     }
     if input.analysis == "rans" && case.dimension == Dimension::D3 {
@@ -1372,8 +1371,8 @@ pub fn inspect_input(input: &Input, steps: u32) -> InspectReport {
         trt: case.trt,
         analysis: if input.analysis == "rans" || case.backend == SolverBackend::RansFvm {
             "rans".to_string()
-        } else if input.analysis == "thermal" {
-            "thermal".to_string()
+        } else if matches!(input.analysis.as_str(), "thermal" | "steady" | "cht") {
+            input.analysis.clone()
         } else if case.backend == SolverBackend::CompressibleFvm {
             "compressible".to_string()
         } else {

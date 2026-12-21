@@ -1,5 +1,7 @@
+mod checkpoint;
 mod checks;
 mod contract;
+mod export_surface;
 mod gci;
 mod job;
 mod png_plot;
@@ -210,6 +212,12 @@ enum Command {
         args: Vec<String>,
         json: bool,
     },
+    ExportSurface {
+        run_dir: PathBuf,
+        surface: String,
+        out_dir: PathBuf,
+        json: bool,
+    },
     Bench {
         json: bool,
     },
@@ -219,6 +227,7 @@ enum Command {
     },
     Resume {
         target: String,
+        approve: Option<String>,
         json: bool,
     },
     StudyGci {
@@ -257,6 +266,7 @@ impl Command {
             | Command::GeometryInspect { json, .. }
             | Command::Vv { json, .. }
             | Command::Mesh { json, .. }
+            | Command::ExportSurface { json, .. }
             | Command::Bench { json }
             | Command::HelpTopic { json, .. }
             | Command::Resume { json, .. } => *json,
@@ -881,6 +891,39 @@ where
             let json = args.iter().any(|a| a == "--json");
             Ok(Command::Mesh { args, json })
         }
+        "export-surface" => {
+            let run_dir = iter
+                .next()
+                .ok_or_else(|| "missing <run_dir> for export-surface".to_string())?;
+            let mut surface = "wall".to_string();
+            let mut out_dir: Option<PathBuf> = None;
+            let mut json = false;
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--surface" => {
+                        surface = iter
+                            .next()
+                            .ok_or_else(|| "--surface requires a patch name".to_string())?;
+                    }
+                    "--out" => {
+                        let d = iter
+                            .next()
+                            .ok_or_else(|| "--out requires a bundle directory".to_string())?;
+                        out_dir = Some(PathBuf::from(d));
+                    }
+                    "--json" => json = true,
+                    other => return Err(format!("unknown flag for export-surface: {other}")),
+                }
+            }
+            let out_dir = out_dir
+                .ok_or_else(|| "--out <bundle_dir> is required for export-surface".to_string())?;
+            Ok(Command::ExportSurface {
+                run_dir: PathBuf::from(run_dir),
+                surface,
+                out_dir,
+                json,
+            })
+        }
         "bench" => {
             let mut json = false;
             while let Some(flag) = iter.next() {
@@ -895,14 +938,25 @@ where
             let target = iter
                 .next()
                 .ok_or_else(|| "missing <run_id> for resume".to_string())?;
+            let mut approve = None;
             let mut json = false;
             while let Some(flag) = iter.next() {
                 match flag.as_str() {
+                    "--approve" => {
+                        let val = iter
+                            .next()
+                            .ok_or_else(|| "--approve requires a plan hash".to_string())?;
+                        approve = Some(val);
+                    }
                     "--json" => json = true,
                     other => return Err(format!("unknown flag for resume: {other}")),
                 }
             }
-            Ok(Command::Resume { target, json })
+            Ok(Command::Resume {
+                target,
+                approve,
+                json,
+            })
         }
         "study" => {
             let sub = iter
@@ -1891,6 +1945,8 @@ fn effective_analysis(input: &Input) -> String {
         runner::SolverKind::Thermal => "thermal".to_string(),
         runner::SolverKind::Compressible => "compressible".to_string(),
         runner::SolverKind::Rans => "rans".to_string(),
+        runner::SolverKind::Steady => "steady".to_string(),
+        runner::SolverKind::Cht => "cht".to_string(),
         runner::SolverKind::Lbm => "lbm".to_string(),
     }
 }
@@ -2083,6 +2139,12 @@ fn command_help(name: &str) -> Option<serde_json::Value> {
             "flags": ["--json"],
             "examples": ["vortex mesh generate spec.json --approve <hash>"],
             "output": ["forwards to external anvil binary"]
+        }),
+        "export-surface" => serde_json::json!({
+            "usage": "vortex export-surface <run_dir> --surface <name> --out <bundle_dir> [--json]",
+            "flags": ["--surface", "--out", "--json"],
+            "examples": ["vortex export-surface runs/r1 --surface wall --out bundle --json"],
+            "output": ["manifest_path", "contract", "points", "fields_hash"]
         }),
         "new" => serde_json::json!({
             "usage": "vortex new <preset> <out.json>",
@@ -2523,6 +2585,7 @@ fn run_vv_pack(id: &str) -> Result<(bool, String, f64), String> {
         omega_max: None,
         trt: false,
         disable_les: false,
+        les_model: None,
         quarter_symmetry: false,
         thermal: None,
         rans: Some(RansParams {
@@ -2857,18 +2920,8 @@ fn cmd_bench(json: bool) -> Result<i32, CliError> {
     Ok(EXIT_OK)
 }
 
-fn cmd_resume(target: &str, json: bool) -> Result<i32, CliError> {
-    let _ = json;
-    let _ = target;
-    Err(CliError::invalid_with(
-        "resume_unsupported",
-        "resume from checkpoint is not supported in this release",
-        Some("resume"),
-        Some(
-            "start a new approved run with `vortex plan <input> --json` and `vortex run ... --approve <plan_hash> --json`"
-                .to_string(),
-        ),
-    ))
+fn cmd_resume(target: &str, approve: Option<&str>, json: bool) -> Result<i32, CliError> {
+    runner::resume_run(target, approve, json)
 }
 
 fn gci_level(doc: &ResultDocument, metric: &str) -> Result<gci::GciLevel, CliError> {
@@ -3184,31 +3237,34 @@ fn cmd_capabilities() -> Result<i32, CliError> {
             "capabilities --json", "doctor [--json]",
             "check <input> [--json]", "plan <input> [--force] --json",
             "run <input> --approve <plan_hash> --json",
-            "show <run> [--detail compact|checks|full|history|artifacts] --json",
-            "sweep <manifest> [--plan|--compare] --json", "report <run> [--out FILE] --json",
-            "geometry check <mesh> [--cell-size F] --json",
-            "mesh <args...>", "vv [--run] [--case ID] --json",
-            "bench --json", "help <cmd> --json",
-            "resume <run> --json", "study gci <c> <m> <f> [--metric M] --json",
-            "study grid <job> [--ratio F] --json", "clean --keep N --yes --json", "new <preset> <out>"
+            "show <run> [--detail compact|checks|full|history|artifacts]",
+            "sweep <manifest> [--plan|--compare]", "report <run> [--out FILE]",
+            "geometry check <mesh> [--cell-size F]",
+            "mesh <args...>", "vv [--run] [--case ID]",
+            "export-surface <run> --surface S --out DIR",
+            "bench", "help <cmd> --json",
+            "resume <run> --approve <hash>", "study gci <c> <m> <f> [--metric M]",
+            "study grid <job> [--ratio F]", "clean --keep N --yes", "new <preset> <out>"
         ],
         "deprecated_commands": ["info", "inspect", "validate", "status", "verify", "result", "benchmark", "batch", "init-case", "thermal", "steady", "cht", "vv-3d", "sod-tube"],
         "control_stdout_max_bytes": contract::CONTROL_STDOUT_MAX_BYTES,
         "exit_codes": {"0": "ok", "1": "error", "2": "invalid_input", "3": "diverged", "4": "refused", "5": "cancelled", "8": "verification_failed"},
-        "analyses": ["lbm", "thermal", "compressible", "rans", "fsi_export"],
+        "analyses": ["lbm", "thermal", "compressible", "rans", "steady", "cht", "fsi_export"],
         "backends": ["auto", "cpu", "gpu", "low-power"],
         "envelope": {
-            "lbm": "incompressible Mach <= 0.3",
+            "lbm": "Mach <= 0.3",
             "thermal": "Mach <= 0.3",
-            "compressible": "Mach 0.5 to 5.0",
-            "rans": "incompressible RANS Mach <= 0.3",
-            "fsi_export": "contract boundary only"
+            "compressible": "Mach 0.5..5.0",
+            "rans": "Mach <= 0.3",
+            "steady": "Mach <= 0.3",
+            "cht": "Mach <= 0.3",
+            "fsi_export": "export-surface"
         },
         "approval": {"required": true, "plan_hash_field": "plan_hash", "flag": "--approve", "outside_override_flag": "--allow-outside-envelope"},
         "artifacts": "runs/<run_id>/{job.json,result.json,manifest.json,history.jsonl,logs/solver.log,report.md,plots/}",
         "profiles": ["polite", "workstation"],
         "budget_defaults": {"profile": "polite", "gpu_duty": 0.6, "batch_target_ms": 30, "cpu_threads": "1/4 cores (1..4)", "max_memory_fraction": 0.6},
-        "runtime_limits": {"resume_supported": false, "eta": "best effort or unknown", "steps_max": 1000000}
+        "runtime_limits": {"resume_supported": true, "eta": "best effort or unknown", "steps_max": 1000000}
     });
     println!("{}", compact_json(&payload)?);
     Ok(EXIT_OK)
@@ -5289,8 +5345,20 @@ fn dispatch(cmd: Command) -> Result<i32, CliError> {
             json,
         } => cmd_vv(run, case_filter.as_deref(), json),
         Command::Mesh { args, json } => cmd_mesh(&args, json),
+        Command::ExportSurface {
+            run_dir,
+            surface,
+            out_dir,
+            json,
+        } => {
+            export_surface::cmd_export_surface(&run_dir.to_string_lossy(), &surface, &out_dir, json)
+        }
         Command::Bench { json } => cmd_bench(json),
-        Command::Resume { target, json } => cmd_resume(&target, json),
+        Command::Resume {
+            target,
+            approve,
+            json,
+        } => cmd_resume(&target, approve.as_deref(), json),
         Command::StudyGci {
             coarse,
             medium,

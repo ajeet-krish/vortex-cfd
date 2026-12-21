@@ -553,14 +553,23 @@
       "exit_code": 2
     },
     {
-      "code": "resume_unsupported",
+      "code": "checkpoint_corrupt",
       "kind": "error",
       "severity": "error",
-      "message_template": "resume from checkpoint is not supported in this release",
+      "message_template": "checkpoint metadata or binary payload failed SHA-256 verification",
+      "evidence_fields": [],
+      "suggested_action": "start a fresh run with `vortex plan <input> --json` and `vortex run ... --approve <plan_hash>`",
+      "exit_code": 2
+    },
+    {
+      "code": "checkpoint_not_found",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "no checkpoint.json or checkpoint.bin found in run directory",
       "evidence_fields": [
         "field"
       ],
-      "suggested_action": "start a new approved run with vortex plan <input> --json and vortex run --approve <plan_hash> --json",
+      "suggested_action": "start a new run or cancel an active run after a checkpoint interval",
       "exit_code": 2
     },
     {
@@ -892,6 +901,42 @@
       "evidence_fields": ["verdict"],
       "suggested_action": "run `vortex show <run_id> --detail checks --json` to inspect failed checks",
       "exit_code": 8
+    },
+    {
+      "code": "invalid_steady_config",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "steady FVM solver configuration or mesh is invalid",
+      "evidence_fields": ["field"],
+      "suggested_action": "check grid dimensions, fluid density/viscosity, and inlet velocity",
+      "exit_code": 2
+    },
+    {
+      "code": "invalid_cht_config",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "conjugate heat transfer configuration is invalid",
+      "evidence_fields": ["field"],
+      "suggested_action": "check grid dimensions and case.thermal temperatures",
+      "exit_code": 2
+    },
+    {
+      "code": "surface_not_found",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "requested surface patch or exportable surface file was not found in run directory",
+      "evidence_fields": ["surface"],
+      "suggested_action": "pass a valid wall patch name or --surface all for a RANS/CHT/Steady/LBM run",
+      "exit_code": 2
+    },
+    {
+      "code": "non_finite_field",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "exported surface field contains NaN or infinite values",
+      "evidence_fields": ["field"],
+      "suggested_action": "re-run the simulation until convergence before exporting surfaces",
+      "exit_code": 2
     }
   ]
 }

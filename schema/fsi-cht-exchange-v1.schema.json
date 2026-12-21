@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ajeet-krish/vortex-cfd/schema/fsi-cht-exchange-v1.schema.json",
+  "title": "fsi-cht-exchange-v1 surface bundle manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract",
+    "units",
+    "source_solver",
+    "source_run_id",
+    "surface_name",
+    "dimension",
+    "points",
+    "faces",
+    "fields",
+    "fields_hash",
+    "metadata"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "contract": { "const": "fsi-cht-exchange-v1" },
+    "units": { "const": "SI" },
+    "source_solver": { "type": "string", "minLength": 1 },
+    "source_run_id": { "type": "string", "minLength": 1 },
+    "surface_name": { "type": "string", "minLength": 1 },
+    "dimension": { "type": "integer", "enum": [2, 3] },
+    "points": {
+      "type": "array",
+      "items": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+    },
+    "faces": {
+      "type": "array",
+      "items": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+    },
+    "fields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pressure_pa": { "type": "array", "items": { "type": "number" } },
+        "traction_pa": {
+          "type": "array",
+          "items": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+        },
+        "temperature_k": { "type": "array", "items": { "type": "number" } },
+        "heat_flux_w_m2": { "type": "array", "items": { "type": "number" } },
+        "htc_w_m2k": { "type": "array", "items": { "type": "number" } },
+        "t_ref_k": { "type": "array", "items": { "type": "number" } }
+      }
+    },
+    "fields_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["analysis", "surface_area_m2", "total_force_n", "total_heat_rate_w"],
+      "properties": {
+        "analysis": { "type": "string" },
+        "surface_area_m2": { "type": "number" },
+        "total_force_n": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+        "total_heat_rate_w": { "type": "number" }
+      }
+    }
+  }
+}

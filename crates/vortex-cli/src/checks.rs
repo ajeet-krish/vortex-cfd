@@ -62,6 +62,25 @@ pub fn resolve_envelope(analysis: &str, case: &CaseDocument) -> EnvelopeReport {
         };
     }
     let mach = case.fluid.mach;
+    if analysis == "steady" || analysis == "cht" {
+        let supported = mach <= 0.3;
+        return EnvelopeReport {
+            analysis: analysis.to_string(),
+            status: if supported {
+                "supported".to_string()
+            } else {
+                "outside_validated_envelope".to_string()
+            },
+            limits: "incompressible steady/CHT FVM: Mach <= 0.3".to_string(),
+            reason: if supported {
+                format!("Mach {mach:.2} inside incompressible {analysis} envelope")
+            } else {
+                format!("Mach {mach:.2} above the incompressible limit 0.3")
+            },
+            override_allowed: true,
+            override_used: false,
+        };
+    }
     if analysis == "rans" || case.backend == vortex_ir::SolverBackend::RansFvm {
         let supported = mach <= 0.3;
         return EnvelopeReport {

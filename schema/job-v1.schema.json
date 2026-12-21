@@ -38,7 +38,9 @@
       "enum": [
         "lbm",
         "thermal",
-        "rans"
+        "rans",
+        "steady",
+        "cht"
       ],
       "default": "lbm"
     },
