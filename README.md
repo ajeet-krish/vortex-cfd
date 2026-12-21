@@ -76,6 +76,10 @@ Together with `anvil-mesh` and `crucible-fea`, VortexCFD drives a live 3D air-co
 
 See [`crucible-fea/scripts/run_capstone_cht_fsi.py`](../crucible-fea/scripts/run_capstone_cht_fsi.py) to run both pipelines in one command.
 
+![VortexCFD 3D Heatsink Benchmark](docs/assets/vortex_cfd_demo.png)
+
+![End-to-End CHT and Thermoelasticity Demo](docs/assets/capstone_cht_thermoelastic.png)
+
 ---
 
 ## Solver Capabilities, Benchmarks & V&V
