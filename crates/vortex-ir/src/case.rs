@@ -130,6 +130,9 @@ pub struct ThermalParams {
     /// are forced solid so no fluid can circulate inside a hollow housing.
     #[serde(default)]
     pub cap_solid_radius_m: Option<f64>,
+    /// Optional path to an fsi-cht-exchange-v1 bundle providing spatially varying solid wall temperature_k.
+    #[serde(default)]
+    pub wall_exchange_file: Option<String>,
 }
 
 /// Parameters for steady incompressible body-fitted RANS simulation.

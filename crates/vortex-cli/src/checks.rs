@@ -27,7 +27,24 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 pub fn case_hash(case: &CaseDocument) -> String {
     match serde_json::to_string(case) {
-        Ok(text) => sha256_hex(text.as_bytes()),
+        Ok(mut text) => {
+            if let Some(ex_path) = case
+                .thermal
+                .as_ref()
+                .and_then(|t| t.wall_exchange_file.as_deref())
+            {
+                let p = Path::new(ex_path);
+                let manifest = if p.is_dir() {
+                    p.join("manifest.json")
+                } else {
+                    p.to_path_buf()
+                };
+                if let Ok(bytes) = std::fs::read(&manifest) {
+                    text.push_str(&sha256_hex(&bytes));
+                }
+            }
+            sha256_hex(text.as_bytes())
+        }
         Err(_) => String::new(),
     }
 }

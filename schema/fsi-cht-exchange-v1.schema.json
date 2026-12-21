@@ -46,7 +46,11 @@
         "temperature_k": { "type": "array", "items": { "type": "number" } },
         "heat_flux_w_m2": { "type": "array", "items": { "type": "number" } },
         "htc_w_m2k": { "type": "array", "items": { "type": "number" } },
-        "t_ref_k": { "type": "array", "items": { "type": "number" } }
+        "t_ref_k": { "type": "array", "items": { "type": "number" } },
+        "displacement_m": {
+          "type": "array",
+          "items": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+        }
       }
     },
     "fields_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },

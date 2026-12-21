@@ -259,3 +259,93 @@ fn rans_export_surface_produces_pressure_and_traction() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cht_wall_exchange_file_ingests_temperature_and_updates_plan_hash() {
+    let dir = temp_dir("cht_wall_exchange");
+    let wall_bundle = dir.join("solid_wall");
+    fs::create_dir_all(&wall_bundle).unwrap();
+    let manifest = wall_bundle.join("manifest.json");
+    let write_wall = |t0: f64| {
+        fs::write(
+            &manifest,
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1,
+                "contract": "fsi-cht-exchange-v1",
+                "units": "SI",
+                "source_solver": "crucible-fea",
+                "source_run_id": "solid-iter-1",
+                "surface_name": "wetted_surface",
+                "dimension": 2,
+                "points": [[0.3, 0.0, 0.0], [0.6, 0.0, 0.0], [0.45, 0.25, 0.0]],
+                "faces": [],
+                "fields": { "temperature_k": [t0, t0 + 5.0, t0 + 10.0] }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    write_wall(340.0);
+
+    let cht_job = dir.join("cht_wall_ex.json");
+    let cht_out = dir.join("cht_run");
+    fs::write(
+        &cht_job,
+        serde_json::to_string_pretty(&json!({
+            "schema_version": "1",
+            "id": "cht_wall_ex",
+            "analysis": "cht",
+            "steps": 200,
+            "case": {
+                "id": "cht_wall_ex",
+                "name": "CHT Wall Exchange",
+                "dimension": "D2",
+                "backend": "GpuLbm",
+                "grid": { "nx": 32, "ny": 32, "nz": 1, "lx": 1.0, "ly": 1.0, "lz": 0.0 },
+                "fluid": { "reynolds": 100.0, "mach": 0.05, "gamma": 1.4, "t_ref": 300.0, "u_inflow": 0.08 },
+                "geometry": [
+                    {
+                        "id": "heater",
+                        "name": "Heater Block",
+                        "visible": true,
+                        "kind": { "Rectangle": { "origin": { "x": 0.3, "y": 0.0 }, "width": 0.3, "height": 0.25 } }
+                    }
+                ],
+                "boundaries": [
+                    { "id": "in", "name": "in", "target_patch": "west", "kind": { "VelocityInlet": { "velocity": [0.08, 0.0, 0.0] } } },
+                    { "id": "out", "name": "out", "target_patch": "east", "kind": { "PressureOutlet": { "p_gauge": 0.0 } } }
+                ],
+                "thermal": {
+                    "ambient_temp": 300.0,
+                    "wall_temp": 350.0,
+                    "beta": 0.0033,
+                    "gravity": [0.0, 0.0, 0.0],
+                    "prandtl": 0.71,
+                    "delta_t_ref": 50.0,
+                    "u_phys": 1.0,
+                    "wall_exchange_file": manifest.to_string_lossy()
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let p1 = vortex().args(["plan"]).arg(&cht_job).args(["--out"]).arg(&cht_out).arg("--json").output().unwrap();
+    assert_eq!(p1.status.code(), Some(0));
+    let h1: Value = serde_json::from_slice(&p1.stdout).unwrap();
+    let hash1 = h1["plan_hash"].as_str().unwrap().to_string();
+
+    // Updating the solid wall exchange file must invalidate old plan_hash
+    write_wall(360.0);
+    let p2 = vortex().args(["plan"]).arg(&cht_job).args(["--out"]).arg(&cht_out).arg("--json").output().unwrap();
+    assert_eq!(p2.status.code(), Some(0));
+    let h2: Value = serde_json::from_slice(&p2.stdout).unwrap();
+    assert_ne!(hash1, h2["plan_hash"].as_str().unwrap());
+
+    plan_and_run(&cht_job, &cht_out);
+    let res: Value = serde_json::from_str(&fs::read_to_string(cht_out.join("result.json")).unwrap()).unwrap();
+    assert_eq!(res["status"], "ok");
+
+    let _ = fs::remove_dir_all(&dir);
+}

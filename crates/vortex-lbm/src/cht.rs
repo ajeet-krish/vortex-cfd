@@ -1704,6 +1704,64 @@ pub struct ChtJobResult {
 }
 
 /// Structured job-contract entry point for `analysis: "cht"`.
+fn load_wall_exchange_temperatures(path: &str) -> Result<(Vec<[f64; 3]>, Vec<f64>), String> {
+    let p = std::path::Path::new(path);
+    let manifest = if p.is_dir() {
+        p.join("manifest.json")
+    } else {
+        p.to_path_buf()
+    };
+    let raw = fs::read_to_string(&manifest)
+        .map_err(|e| format!("failed to read wall_exchange_file {}: {e}", manifest.display()))?;
+    let v: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid wall_exchange_file JSON {}: {e}", manifest.display()))?;
+    if v["contract"].as_str() != Some("fsi-cht-exchange-v1") {
+        return Err("wall_exchange_file contract must be 'fsi-cht-exchange-v1'".to_string());
+    }
+    if v["units"].as_str() != Some("SI") {
+        return Err("wall_exchange_file units must be 'SI'".to_string());
+    }
+    let pts: Vec<[f64; 3]> = serde_json::from_value(v["points"].clone())
+        .map_err(|e| format!("invalid points in wall_exchange_file: {e}"))?;
+    if pts.is_empty() {
+        return Err("wall_exchange_file points must not be empty".to_string());
+    }
+    let temps: Vec<f64> = serde_json::from_value(v["fields"]["temperature_k"].clone())
+        .map_err(|e| format!("missing or invalid fields.temperature_k in wall_exchange_file: {e}"))?;
+    if temps.len() != pts.len() || temps.iter().any(|t| !t.is_finite()) {
+        return Err("wall_exchange_file temperature_k length mismatch or non-finite value".to_string());
+    }
+    Ok((pts, temps))
+}
+
+fn idw_sample_scalar(pts: &[[f64; 3]], vals: &[f64], q: [f64; 3], k: usize) -> f64 {
+    let mut dists: Vec<(f64, usize)> = pts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let dx = q[0] - p[0];
+            let dy = q[1] - p[1];
+            let dz = q[2] - p[2];
+            (dx * dx + dy * dy + dz * dz, i)
+        })
+        .collect();
+    let k_use = k.max(1).min(dists.len());
+    dists.select_nth_unstable_by(k_use - 1, |a, b| a.0.total_cmp(&b.0));
+    dists.truncate(k_use);
+    dists.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if dists[0].0 < 1e-24 {
+        return vals[dists[0].1];
+    }
+    let mut w_sum = 0.0;
+    let mut v_sum = 0.0;
+    for (d2, idx) in dists {
+        let w = 1.0 / d2;
+        w_sum += w;
+        v_sum += w * vals[idx];
+    }
+    v_sum / w_sum
+}
+
 pub fn run_cht_job(
     case: &vortex_ir::CaseDocument,
     max_iter: u32,
@@ -1754,10 +1812,32 @@ pub fn run_cht_job(
     let k_solid = 167.0f64; // 6061-T6 aluminum default
 
     let n = nx * ny * nz;
+    let mut solid_target_temp = vec![t_wall; n];
+    if let Some(ex_path) = case
+        .thermal
+        .as_ref()
+        .and_then(|t| t.wall_exchange_file.as_deref())
+    {
+        let (ex_pts, ex_temps) = load_wall_exchange_temperatures(ex_path)?;
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let idx = (z * ny + y) * nx + x;
+                    if solid_mask.get(idx).copied().unwrap_or(0) != 0 {
+                        let cx = (x as f64 + 0.5) * dx;
+                        let cy = (y as f64 + 0.5) * dy;
+                        let cz = if nz > 1 { (z as f64 + 0.5) * dz } else { 0.0 };
+                        solid_target_temp[idx] = idw_sample_scalar(&ex_pts, &ex_temps, [cx, cy, cz], 4);
+                    }
+                }
+            }
+        }
+    }
+
     let mut temp = vec![t_amb; n];
     for idx in 0..n {
         if solid_mask.get(idx).copied().unwrap_or(0) != 0 {
-            temp[idx] = t_wall;
+            temp[idx] = solid_target_temp[idx];
         }
     }
 
@@ -1781,7 +1861,7 @@ pub fn run_cht_job(
                 for x in 0..nx {
                     let i = idx_of(x, y, z);
                     if is_solid(x, y, z) {
-                        t_next[i] = t_wall;
+                        t_next[i] = solid_target_temp[i];
                         continue;
                     }
                     if x == 0 {

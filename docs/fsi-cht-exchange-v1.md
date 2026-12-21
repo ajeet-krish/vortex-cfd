@@ -20,5 +20,8 @@
   - `heat_flux_w_m2`: scalar heat flux `[W/m^2]` (CHT)
   - `htc_w_m2k`: convective heat transfer coefficient `[W/(m^2 K)]` (CHT)
   - `t_ref_k`: fluid reference temperature `[K]` (CHT)
+  - `displacement_m`: solid nodal displacement vector `[m]` (solid-to-fluid FSI export)
 - `fields_hash`: SHA-256 hex digest of canonical `{"points":...,"fields":...}` JSON
 - `metadata`: `{"analysis", "surface_area_m2", "total_force_n", "total_heat_rate_w"}`
+
+For two-way CHT coupling, `vortex-cfd` ingests solid wall temperatures via `case.thermal.wall_exchange_file` (directory or `manifest.json` path).
