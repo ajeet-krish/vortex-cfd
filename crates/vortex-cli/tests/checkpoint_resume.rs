@@ -189,6 +189,7 @@ fn rans_2d_checkpoint_resume_matches_uninterrupted() {
         min_tau: None,
         omega_max: None,
         trt: false,
+        fp16_storage: false,
         disable_les: false,
         les_model: None,
         quarter_symmetry: false,

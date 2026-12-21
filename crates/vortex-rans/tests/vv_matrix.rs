@@ -46,6 +46,7 @@ fn rans_case(
         min_tau: None,
         omega_max: None,
         trt: false,
+        fp16_storage: false,
         disable_les: false,
         les_model: None,
         quarter_symmetry: false,

@@ -36,6 +36,7 @@ pub struct LbmConfig3D {
     pub initial_rest: bool,
     pub omega_max: f32,
     pub trt: bool,
+    pub fp16_storage: bool,
     pub thermal: Option<ThermalConfig3D>,
 }
 
@@ -380,6 +381,7 @@ impl LbmConfig3D {
             initial_rest: case.initial_rest,
             omega_max,
             trt: case.trt,
+            fp16_storage: case.fp16_storage,
             thermal,
         }
     }

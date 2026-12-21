@@ -1326,6 +1326,7 @@ pub struct InspectReport {
     pub boundary_kinds: BTreeMap<String, usize>,
     pub thermal: bool,
     pub trt: bool,
+    pub fp16_storage: bool,
     pub analysis: String,
     pub steps: u32,
     pub input: String,
@@ -1369,6 +1370,7 @@ pub fn inspect_input(input: &Input, steps: u32) -> InspectReport {
         boundary_kinds,
         thermal: case.thermal.is_some(),
         trt: case.trt,
+        fp16_storage: case.fp16_storage,
         analysis: if input.analysis == "rans" || case.backend == SolverBackend::RansFvm {
             "rans".to_string()
         } else if matches!(input.analysis.as_str(), "thermal" | "steady" | "cht") {

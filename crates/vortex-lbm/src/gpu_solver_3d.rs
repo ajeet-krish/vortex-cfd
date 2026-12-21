@@ -85,7 +85,11 @@ impl GpuLbmSolver3D {
         }))?;
 
         let info = adapter.get_info();
-        let backend_name = format!("GPU-LBM-3D ({:?})", info.backend);
+        let backend_name = if config.fp16_storage {
+            format!("GPU-LBM-3D ({:?}, fp16-storage)", info.backend)
+        } else {
+            format!("GPU-LBM-3D ({:?})", info.backend)
+        };
 
         let adapter_limits = adapter.limits();
         let required_limits = wgpu::Limits {
@@ -95,7 +99,8 @@ impl GpuLbmSolver3D {
         };
 
         let n_cells = (config.nx as usize) * (config.ny as usize) * (config.nz as usize);
-        let f_bytes = (n_cells * NUM_DIRS_3D * std::mem::size_of::<f32>()) as u64;
+        let f_words_per_cell = if config.fp16_storage { 10 } else { NUM_DIRS_3D };
+        let f_bytes = (n_cells * f_words_per_cell * std::mem::size_of::<u32>()) as u64;
         if f_bytes > required_limits.max_storage_buffer_binding_size as u64
             || f_bytes > required_limits.max_buffer_size
         {
@@ -167,16 +172,27 @@ impl GpuLbmSolver3D {
             usage: wgpu::BufferUsages::UNIFORM,
         });
 
+        let packed_init_f: Vec<u32> = if config.fp16_storage {
+            Self::pack_f_fp16(&init_f, n_cells)
+        } else {
+            Vec::new()
+        };
+        let init_bytes: &[u8] = if config.fp16_storage {
+            bytemuck::cast_slice(&packed_init_f)
+        } else {
+            bytemuck::cast_slice(&init_f)
+        };
+
         let f_a = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("lbm3d-f-a"),
-            contents: bytemuck::cast_slice(&init_f),
+            contents: init_bytes,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
         });
         let f_b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("lbm3d-f-b"),
-            contents: bytemuck::cast_slice(&init_f),
+            contents: init_bytes,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
@@ -209,8 +225,19 @@ impl GpuLbmSolver3D {
         });
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("d3q19-reg-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/d3q19_reg.wgsl").into()),
+            label: Some(if config.fp16_storage {
+                "d3q19-reg-fp16-shader"
+            } else {
+                "d3q19-reg-shader"
+            }),
+            source: wgpu::ShaderSource::Wgsl(
+                if config.fp16_storage {
+                    include_str!("shaders/d3q19_reg_fp16.wgsl")
+                } else {
+                    include_str!("shaders/d3q19_reg.wgsl")
+                }
+                .into(),
+            ),
         });
 
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -741,11 +768,108 @@ impl GpuLbmSolver3D {
         self.readback_telemetry(true)
     }
 
+    fn f32_to_f16(v: f32) -> u16 {
+        let bits = v.to_bits();
+        let sign = ((bits >> 16) & 0x8000) as u16;
+        let exp = ((bits >> 23) & 0xff) as i32;
+        let mant = bits & 0x7fffff;
+        if exp == 255 {
+            if mant == 0 {
+                return sign | 0x7c00;
+            }
+            return sign | 0x7e00 | ((mant >> 13) as u16);
+        }
+        let exp16 = exp - 127 + 15;
+        if exp16 >= 31 {
+            return sign | 0x7c00;
+        }
+        if exp16 <= 0 {
+            if exp16 < -10 {
+                return sign;
+            }
+            let m = mant | 0x800000;
+            let shift = (14 - exp16) as u32;
+            let round = (m >> (shift - 1)) & 1;
+            return sign | (((m >> shift) + round) as u16);
+        }
+        let round = (mant >> 12) & 1;
+        let h_mant = ((mant >> 13) + round) as u16;
+        if h_mant >= 0x400 {
+            return sign | (((exp16 + 1) as u16) << 10);
+        }
+        sign | ((exp16 as u16) << 10) | h_mant
+    }
+
+    fn f16_to_f32(h: u16) -> f32 {
+        let sign = ((h & 0x8000) as u32) << 16;
+        let exp = ((h >> 10) & 0x1f) as u32;
+        let mant = (h & 0x3ff) as u32;
+        let bits = if exp == 0 {
+            if mant == 0 {
+                sign
+            } else {
+                let mut e = 127i32 - 14;
+                let mut m = mant;
+                while (m & 0x400) == 0 {
+                    m <<= 1;
+                    e -= 1;
+                }
+                m &= 0x3ff;
+                sign | ((e as u32) << 23) | (m << 13)
+            }
+        } else if exp == 31 {
+            sign | 0x7f800000 | (mant << 13)
+        } else {
+            sign | ((exp + 127 - 15) << 23) | (mant << 13)
+        };
+        f32::from_bits(bits)
+    }
+
+    fn pack_f_fp16(f: &[f32], n_cells: usize) -> Vec<u32> {
+        let mut out = vec![0u32; n_cells * 10];
+        for p in 0..9 {
+            let d0 = 2 * p;
+            let d1 = d0 + 1;
+            for c in 0..n_cells {
+                let lo = Self::f32_to_f16(f[d0 * n_cells + c]) as u32;
+                let hi = Self::f32_to_f16(f[d1 * n_cells + c]) as u32;
+                out[p * n_cells + c] = lo | (hi << 16);
+            }
+        }
+        for c in 0..n_cells {
+            let lo = Self::f32_to_f16(f[18 * n_cells + c]) as u32;
+            out[9 * n_cells + c] = lo;
+        }
+        out
+    }
+
+    fn unpack_f_fp16(packed: &[u32], n_cells: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; n_cells * NUM_DIRS_3D];
+        for p in 0..9 {
+            let d0 = 2 * p;
+            let d1 = d0 + 1;
+            for c in 0..n_cells {
+                let w = packed[p * n_cells + c];
+                out[d0 * n_cells + c] = Self::f16_to_f32((w & 0xffff) as u16);
+                out[d1 * n_cells + c] = Self::f16_to_f32((w >> 16) as u16);
+            }
+        }
+        for c in 0..n_cells {
+            let w = packed[9 * n_cells + c];
+            out[18 * n_cells + c] = Self::f16_to_f32((w & 0xffff) as u16);
+        }
+        out
+    }
+
     pub fn export_checkpoint(&mut self) -> Result<crate::cpu_solver_3d::CheckpointState3D, String> {
         let n_cells =
             (self.config.nx as usize) * (self.config.ny as usize) * (self.config.nz as usize);
         let f_len = n_cells * NUM_DIRS_3D;
-        let f_bytes = (f_len * std::mem::size_of::<f32>()) as u64;
+        let f_bytes = if self.config.fp16_storage {
+            (n_cells * 10 * std::mem::size_of::<u32>()) as u64
+        } else {
+            (f_len * std::mem::size_of::<f32>()) as u64
+        };
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lbm3d-ckpt-staging"),
             size: f_bytes,
@@ -767,16 +891,21 @@ impl GpuLbmSolver3D {
             let _ = tx.send(res);
         });
         self.device.poll(wgpu::Maintain::Wait);
-        let mut f = vec![0.0f32; f_len];
-        if matches!(rx.recv(), Ok(Ok(()))) {
+        let f = if matches!(rx.recv(), Ok(Ok(()))) {
             let view = slice.get_mapped_range();
-            let data: &[f32] = bytemuck::cast_slice(&view);
-            f.copy_from_slice(data);
+            let unpacked = if self.config.fp16_storage {
+                let packed: &[u32] = bytemuck::cast_slice(&view);
+                Self::unpack_f_fp16(packed, n_cells)
+            } else {
+                let data: &[f32] = bytemuck::cast_slice(&view);
+                data.to_vec()
+            };
             drop(view);
             staging.unmap();
+            unpacked
         } else {
             return Err("failed to map GPU checkpoint staging buffer".to_string());
-        }
+        };
         Ok(crate::cpu_solver_3d::CheckpointState3D {
             step: self.step,
             f,
@@ -794,7 +923,13 @@ impl GpuLbmSolver3D {
         if state.f.len() != n_cells * NUM_DIRS_3D || state.prev_speed.len() != n_cells {
             return Err("3D GPU LBM checkpoint buffer length mismatch".to_string());
         }
-        let bytes = bytemuck::cast_slice(&state.f);
+        let packed_buf: Vec<u32>;
+        let bytes: &[u8] = if self.config.fp16_storage {
+            packed_buf = Self::pack_f_fp16(&state.f, n_cells);
+            bytemuck::cast_slice(&packed_buf)
+        } else {
+            bytemuck::cast_slice(&state.f)
+        };
         self.queue.write_buffer(&self.f_a, 0, bytes);
         self.queue.write_buffer(&self.f_b, 0, bytes);
         self.device.poll(wgpu::Maintain::Wait);

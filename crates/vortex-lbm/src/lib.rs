@@ -456,6 +456,41 @@ mod tests {
     }
 
     #[test]
+    fn gpu_fp16_storage_parity_for_3d_lid_cavity() {
+        let mut case = CaseDocument::cavity_3d_re100();
+        case.grid.nx = 24;
+        case.grid.ny = 24;
+        case.grid.nz = 24;
+        let cfg32 = LbmConfig3D::from_case(&case);
+        case.fp16_storage = true;
+        let cfg16 = LbmConfig3D::from_case(&case);
+        let Some(mut gpu32) = GpuLbmSolver3D::try_new(cfg32) else {
+            eprintln!("skipping 3D GPU FP16 parity test: no compatible adapter");
+            return;
+        };
+        let mut gpu16 = GpuLbmSolver3D::try_new(cfg16).expect("create FP16 3D GPU solver");
+        assert!(gpu16.backend_label().contains("fp16-storage"));
+
+        let tel32 = gpu32.step(20);
+        let tel16 = gpu16.step(20);
+        assert!(!tel32.diverged && !tel16.diverged);
+        let s32 = gpu32.snapshot_3d();
+        let s16 = gpu16.snapshot_3d();
+        let mut sq_diff = 0.0f64;
+        for i in 0..s32.speed.len() {
+            let d = s32.speed[i] - s16.speed[i];
+            sq_diff += (d * d) as f64;
+        }
+        let rms = (sq_diff / s32.speed.len() as f64).sqrt();
+        assert!(rms < 5e-3, "3D GPU FP16 and FP32 speed fields diverge, RMS={rms}");
+
+        let ckpt = gpu16.export_checkpoint().expect("export FP16 checkpoint");
+        gpu16.restore_checkpoint(&ckpt).expect("restore FP16 checkpoint");
+        let tel_after = gpu16.step(5);
+        assert!(!tel_after.diverged);
+    }
+
+    #[test]
     fn cancel_flag_stops_cpu_and_gpu_before_first_pass() {
         let mut case = CaseDocument::cavity_3d_re100();
         case.grid.nx = 24;

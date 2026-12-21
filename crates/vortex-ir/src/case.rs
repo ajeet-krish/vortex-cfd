@@ -272,6 +272,9 @@ pub struct CaseDocument {
     /// Use two-relaxation-time collision instead of the regularized BGK operator.
     #[serde(default)]
     pub trt: bool,
+    /// Pack 3D GPU LBM populations as IEEE FP16 pairs (40 B/cell vs 76 B/cell) while keeping FP32 collision math.
+    #[serde(default)]
+    pub fp16_storage: bool,
     /// Disable Smagorinsky LES even when tau is below 0.55 (fixed molecular viscosity).
     #[serde(default)]
     pub disable_les: bool,
@@ -368,6 +371,7 @@ impl CaseDocument {
             min_tau: None,
             omega_max: None,
             trt: false,
+            fp16_storage: false,
             disable_les: false,
             les_model: None,
             quarter_symmetry: false,
@@ -426,6 +430,7 @@ impl CaseDocument {
             min_tau: None,
             omega_max: None,
             trt: false,
+            fp16_storage: false,
             disable_les: false,
             les_model: None,
             quarter_symmetry: false,
@@ -505,6 +510,7 @@ impl CaseDocument {
             min_tau: None,
             omega_max: None,
             trt: false,
+            fp16_storage: false,
             disable_les: false,
             les_model: None,
             quarter_symmetry: false,
@@ -582,6 +588,7 @@ impl CaseDocument {
             min_tau: None,
             omega_max: None,
             trt: false,
+            fp16_storage: false,
             disable_les: false,
             les_model: None,
             quarter_symmetry: false,
@@ -670,6 +677,7 @@ impl CaseDocument {
             min_tau: None,
             omega_max: None,
             trt: false,
+            fp16_storage: false,
             disable_les: false,
             les_model: None,
             quarter_symmetry: false,
@@ -728,6 +736,7 @@ impl CaseDocument {
             min_tau: None,
             omega_max: None,
             trt: false,
+            fp16_storage: false,
             disable_les: false,
             les_model: None,
             quarter_symmetry: false,
@@ -794,6 +803,7 @@ impl CaseDocument {
             min_tau: None,
             omega_max: None,
             trt: false,
+            fp16_storage: false,
             disable_les: false,
             les_model: None,
             quarter_symmetry: false,
