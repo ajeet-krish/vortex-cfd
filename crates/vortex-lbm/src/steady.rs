@@ -1705,32 +1705,118 @@ pub fn run_steady_job(
         .map(|(a, b)| (a * a + b * b).sqrt())
         .fold(0.0f64, f64::max);
 
-    // Extract wall surface samples (bottom wall y=0 or solid obstacle faces)
+    // Extract fluid-solid obstacle interface faces when solid cells exist,
+    // falling back to bottom wall y=0 for channel-only domains.
     let mut points = Vec::new();
     let mut faces = Vec::new();
     let mut pressure_pa = Vec::new();
     let mut traction_pa = Vec::new();
     let mut area_tot = 0.0f64;
-    let mut fx_tot = 0.0f64;
-    for z in 0..nz {
-        for x in 0..nx {
-            let i = idx_of(x, 0, z);
-            if is_fluid(x, 0, z) {
-                let cx = (x as f64 + 0.5) * dx;
-                let cy = 0.0;
-                let cz = if nz > 1 { (z as f64 + 0.5) * dz } else { 0.0 };
-                let idx_pt = points.len();
-                points.push([cx, cy, cz]);
-                if idx_pt > 0 {
-                    faces.push([idx_pt - 1, idx_pt]);
+    let mut f_tot = [0.0f64; 3];
+    let has_obstacle = solid_mask.iter().any(|&s| s != 0);
+    if has_obstacle {
+        let dz_eff = if nz > 1 { dz } else { 1.0 };
+        let dirs: [(isize, isize, isize); 6] = [
+            (-1, 0, 0),
+            (1, 0, 0),
+            (0, -1, 0),
+            (0, 1, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+        ];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    if !is_fluid(x, y, z) {
+                        continue;
+                    }
+                    let i = idx_of(x, y, z);
+                    let p_val = p[i];
+                    let vel = [u[i], v[i], 0.0];
+                    for &(ox, oy, oz) in &dirs {
+                        let nx_i = x as isize + ox;
+                        let ny_i = y as isize + oy;
+                        let nz_i = z as isize + oz;
+                        if nx_i < 0
+                            || nx_i >= nx as isize
+                            || ny_i < 0
+                            || ny_i >= ny as isize
+                            || nz_i < 0
+                            || nz_i >= nz as isize
+                        {
+                            continue;
+                        }
+                        if is_fluid(nx_i as usize, ny_i as usize, nz_i as usize) {
+                            continue;
+                        }
+                        // Outward solid normal points from solid neighbor into fluid cell
+                        let n_hat = [-ox as f64, -oy as f64, -oz as f64];
+                        let cx = (x as f64 + 0.5 + 0.5 * ox as f64) * dx;
+                        let cy = (y as f64 + 0.5 + 0.5 * oy as f64) * dy;
+                        let cz = if nz > 1 {
+                            (z as f64 + 0.5 + 0.5 * oz as f64) * dz
+                        } else {
+                            0.0
+                        };
+                        let dn = if ox != 0 {
+                            0.5 * dx
+                        } else if oy != 0 {
+                            0.5 * dy
+                        } else {
+                            0.5 * dz_eff
+                        };
+                        let da = if ox != 0 {
+                            dy * dz_eff
+                        } else if oy != 0 {
+                            dx * dz_eff
+                        } else {
+                            dx * dy
+                        };
+                        let v_dot_n = vel[0] * n_hat[0] + vel[1] * n_hat[1] + vel[2] * n_hat[2];
+                        let tau_x = mu * (vel[0] - v_dot_n * n_hat[0]) / dn.max(1e-9);
+                        let tau_y = mu * (vel[1] - v_dot_n * n_hat[1]) / dn.max(1e-9);
+                        let tau_z = mu * (vel[2] - v_dot_n * n_hat[2]) / dn.max(1e-9);
+                        let tx = -p_val * n_hat[0] + tau_x;
+                        let ty = -p_val * n_hat[1] + tau_y;
+                        let tz = -p_val * n_hat[2] + tau_z;
+                        let idx_pt = points.len();
+                        points.push([cx, cy, cz]);
+                        if idx_pt > 0 {
+                            faces.push([idx_pt - 1, idx_pt]);
+                        }
+                        pressure_pa.push(p_val);
+                        traction_pa.push([tx, ty, tz]);
+                        area_tot += da;
+                        f_tot[0] += tx * da;
+                        f_tot[1] += ty * da;
+                        f_tot[2] += tz * da;
+                    }
                 }
-                let p_val = p[i];
-                let tau_x = mu * u[i] / (0.5 * dy);
-                pressure_pa.push(p_val);
-                traction_pa.push([tau_x, -p_val, 0.0]);
-                let da = dx * dz;
-                area_tot += da;
-                fx_tot += tau_x * da;
+            }
+        }
+    }
+    if points.is_empty() {
+        for z in 0..nz {
+            for x in 0..nx {
+                let i = idx_of(x, 0, z);
+                if is_fluid(x, 0, z) {
+                    let cx = (x as f64 + 0.5) * dx;
+                    let cy = 0.0;
+                    let cz = if nz > 1 { (z as f64 + 0.5) * dz } else { 0.0 };
+                    let idx_pt = points.len();
+                    points.push([cx, cy, cz]);
+                    if idx_pt > 0 {
+                        faces.push([idx_pt - 1, idx_pt]);
+                    }
+                    let p_val = p[i];
+                    let tau_x = mu * u[i] / (0.5 * dy);
+                    pressure_pa.push(p_val);
+                    traction_pa.push([tau_x, -p_val, 0.0]);
+                    let da = dx * dz;
+                    area_tot += da;
+                    f_tot[0] += tau_x * da;
+                    f_tot[1] -= p_val * da;
+                }
             }
         }
     }
@@ -1759,7 +1845,7 @@ pub fn run_steady_job(
         "pressure_pa": pressure_pa,
         "traction_pa": traction_pa,
         "surface_area_m2": area_tot,
-        "total_force_n": [fx_tot, 0.0, 0.0],
+        "total_force_n": f_tot,
     });
     fs::write(
         out_dir.join("steady_surface.json"),
@@ -1775,7 +1861,7 @@ pub fn run_steady_job(
         mass_imbalance_rel,
         pressure_drop_pa: dp_pa,
         max_speed,
-        cd: fx_tot / (0.5 * rho * u_in * u_in * l_ref).max(1e-12),
+        cd: f_tot[0] / (0.5 * rho * u_in * u_in * l_ref).max(1e-12),
         cl: 0.0,
         history,
     })

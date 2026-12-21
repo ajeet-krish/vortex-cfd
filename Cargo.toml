@@ -22,3 +22,9 @@ pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.29"
 rayon = "1.12"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
