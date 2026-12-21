@@ -829,6 +829,69 @@
       "evidence_fields": [],
       "suggested_action": "set schema_version to \"1\" to match schema/job-v1.schema.json",
       "exit_code": 2
+    },
+    {
+      "code": "acceptance_failed",
+      "kind": "diagnostic",
+      "severity": "error",
+      "message_template": "one or more acceptance_criteria evaluated to fail",
+      "evidence_fields": ["metric", "actual", "margin"],
+      "suggested_action": "inspect acceptance_results in result.json and refine the mesh or boundary setup",
+      "exit_code": 8
+    },
+    {
+      "code": "anvil_not_found",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "external anvil binary not found in VORTEX_ANVIL_BIN or PATH",
+      "evidence_fields": [],
+      "suggested_action": "build anvil-mesh or set VORTEX_ANVIL_BIN to the anvil executable path",
+      "exit_code": 2
+    },
+    {
+      "code": "invalid_rans_config",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "RANS solver configuration or dimension is invalid",
+      "evidence_fields": ["field"],
+      "suggested_action": "use Dimension::D2 with valid turbulence_model, convection_scheme, rho, and mu",
+      "exit_code": 2
+    },
+    {
+      "code": "rans_y_plus_warning",
+      "kind": "diagnostic",
+      "severity": "warning",
+      "message_template": "wall y+ exceeds recommended log-law range",
+      "evidence_fields": ["y_plus_max"],
+      "suggested_action": "refine the near-wall boundary layer spacing in the mesh",
+      "exit_code": 0
+    },
+    {
+      "code": "unknown_vv_case",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "no V&V pack matches the requested case filter",
+      "evidence_fields": ["case"],
+      "suggested_action": "run `vortex vv --json` to list available V&V packs",
+      "exit_code": 2
+    },
+    {
+      "code": "unmapped_patch",
+      "kind": "error",
+      "severity": "error",
+      "message_template": "mesh physical group and case boundary conditions do not match 1:1",
+      "evidence_fields": ["field"],
+      "suggested_action": "map every mesh physical group name to a unique BoundaryCondition in case.boundaries",
+      "exit_code": 2
+    },
+    {
+      "code": "verification_failed",
+      "kind": "diagnostic",
+      "severity": "error",
+      "message_template": "mandatory verification or acceptance check failed (exit 8)",
+      "evidence_fields": ["verdict"],
+      "suggested_action": "run `vortex show <run_id> --detail checks --json` to inspect failed checks",
+      "exit_code": 8
     }
   ]
 }

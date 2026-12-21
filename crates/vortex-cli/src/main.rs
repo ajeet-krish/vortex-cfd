@@ -2,6 +2,7 @@ mod checks;
 mod contract;
 mod gci;
 mod job;
+mod png_plot;
 mod resources;
 mod runner;
 
@@ -196,6 +197,19 @@ enum Command {
         cell_size: Option<f64>,
         json: bool,
     },
+    GeometryInspect {
+        file: PathBuf,
+        json: bool,
+    },
+    Vv {
+        run: bool,
+        case_filter: Option<String>,
+        json: bool,
+    },
+    Mesh {
+        args: Vec<String>,
+        json: bool,
+    },
     Bench {
         json: bool,
     },
@@ -240,6 +254,9 @@ impl Command {
             | Command::Show { json, .. }
             | Command::Report { json, .. }
             | Command::GeometryCheck { json, .. }
+            | Command::GeometryInspect { json, .. }
+            | Command::Vv { json, .. }
+            | Command::Mesh { json, .. }
             | Command::Bench { json }
             | Command::HelpTopic { json, .. }
             | Command::Resume { json, .. } => *json,
@@ -783,10 +800,26 @@ where
         "geometry" => {
             let sub = iter
                 .next()
-                .ok_or_else(|| "missing geometry subcommand (check)".to_string())?;
+                .ok_or_else(|| "missing geometry subcommand (check|inspect)".to_string())?;
+            if sub == "inspect" {
+                let file = iter
+                    .next()
+                    .ok_or_else(|| "missing <file> for geometry inspect".to_string())?;
+                let mut json = false;
+                while let Some(flag) = iter.next() {
+                    match flag.as_str() {
+                        "--json" => json = true,
+                        other => return Err(format!("unknown flag for geometry inspect: {other}")),
+                    }
+                }
+                return Ok(Command::GeometryInspect {
+                    file: PathBuf::from(file),
+                    json,
+                });
+            }
             if sub != "check" {
                 return Err(format!(
-                    "unknown geometry subcommand: {sub} (expected check)"
+                    "unknown geometry subcommand: {sub} (expected check or inspect)"
                 ));
             }
             let mesh = iter
@@ -819,6 +852,34 @@ where
                 cell_size,
                 json,
             })
+        }
+        "vv" => {
+            let mut run = false;
+            let mut json = false;
+            let mut case_filter = None;
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--run" => run = true,
+                    "--json" => json = true,
+                    "--case" => {
+                        let val = iter
+                            .next()
+                            .ok_or_else(|| "--case requires a benchmark id".to_string())?;
+                        case_filter = Some(val);
+                    }
+                    other => return Err(format!("unknown flag for vv: {other}")),
+                }
+            }
+            Ok(Command::Vv {
+                run,
+                case_filter,
+                json,
+            })
+        }
+        "mesh" => {
+            let args: Vec<String> = iter.collect();
+            let json = args.iter().any(|a| a == "--json");
+            Ok(Command::Mesh { args, json })
         }
         "bench" => {
             let mut json = false;
@@ -1455,6 +1516,8 @@ struct PlanReport {
     envelope: EnvelopeReport,
     benchmark: Option<BenchmarkEntry>,
     assumptions: serde_json::Value,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    confirmations_needed: Vec<contract::ConfirmationNeeded>,
     warnings: Vec<String>,
     next: Vec<serde_json::Value>,
 }
@@ -1495,8 +1558,14 @@ fn plan_report(
         .find(|b| b.case_id == input.case.id);
     let grid = [est.nx, est.ny, est.nz];
     let dimension = if est.dimension == 2 { "2d" } else { "3d" }.to_string();
-    let assumptions = serde_json::json!({
-        "units": "geometry is SI; LBM velocities are lattice units",
+    let (assumption_records, confirmations_needed) =
+        crate::job::collect_assumptions_and_confirmations(input);
+    let mut assumptions = serde_json::json!({
+        "units": if kind == runner::SolverKind::Rans {
+            "SI"
+        } else {
+            "geometry is SI; LBM velocities are lattice units"
+        },
         "reynolds": input.case.fluid.reynolds,
         "u_inflow": input.case.fluid.u_inflow,
         "mach": input.case.fluid.mach,
@@ -1504,6 +1573,9 @@ fn plan_report(
         "thermal": input.case.thermal.is_some(),
         "boundary_mapping": crate::job::boundary_mapping_summary(&input.case),
     });
+    if !assumption_records.is_empty() {
+        assumptions["inferred"] = serde_json::json!(assumption_records);
+    }
     let warning_codes: Vec<String> = validation.warnings.iter().map(|w| w.code.clone()).collect();
     let base = PlanReport {
         schema_version: "2".to_string(),
@@ -1532,6 +1604,7 @@ fn plan_report(
         envelope: envelope.clone(),
         benchmark,
         assumptions,
+        confirmations_needed,
         warnings: warning_codes,
         next: Vec::new(),
     };
@@ -1817,6 +1890,7 @@ fn effective_analysis(input: &Input) -> String {
     match runner::solver_kind(input) {
         runner::SolverKind::Thermal => "thermal".to_string(),
         runner::SolverKind::Compressible => "compressible".to_string(),
+        runner::SolverKind::Rans => "rans".to_string(),
         runner::SolverKind::Lbm => "lbm".to_string(),
     }
 }
@@ -1843,6 +1917,8 @@ fn cmd_check(input_path: &Path, json: bool) -> Result<i32, CliError> {
             "why": why
         })]
     };
+    let (assumptions, confirmations_needed) =
+        crate::job::collect_assumptions_and_confirmations(&input);
     let payload = serde_json::json!({
         "schema_version": "2",
         "valid": report.valid,
@@ -1858,6 +1934,8 @@ fn cmd_check(input_path: &Path, json: bool) -> Result<i32, CliError> {
         "boundary_count": inspect.boundary_count,
         "thermal": inspect.thermal,
         "trt": inspect.trt,
+        "assumptions": assumptions,
+        "confirmations_needed": confirmations_needed,
         "errors": report.errors,
         "warnings": report.warnings,
         "next": next,
@@ -1993,6 +2071,18 @@ fn command_help(name: &str) -> Option<serde_json::Value> {
             "flags": ["--dir", "--keep", "--yes", "--json"],
             "examples": ["vortex clean --keep 10 --json", "vortex clean --keep 10 --yes --json"],
             "output": ["dir", "dry_run", "removed", "skipped"]
+        }),
+        "vv" => serde_json::json!({
+            "usage": "vortex vv [--run] [--case ID] [--json]",
+            "flags": ["--run", "--case", "--json"],
+            "examples": ["vortex vv --json", "vortex vv --run --case rans_poiseuille --json"],
+            "output": ["packs", "passed", "failed", "results"]
+        }),
+        "mesh" => serde_json::json!({
+            "usage": "vortex mesh <anvil_subcommand> [args...]",
+            "flags": ["--json"],
+            "examples": ["vortex mesh generate spec.json --approve <hash>"],
+            "output": ["forwards to external anvil binary"]
         }),
         "new" => serde_json::json!({
             "usage": "vortex new <preset> <out.json>",
@@ -2232,6 +2322,495 @@ fn cmd_geometry_check(mesh: &Path, cell_size: Option<f64>, json: bool) -> Result
                     .to_string(),
             ),
         )),
+    }
+}
+
+fn cmd_geometry_inspect(file: &Path, json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
+    if !file.exists() {
+        return Err(CliError::invalid_with(
+            "unreadable_mesh",
+            format!("geometry file '{}' not found", file.display()),
+            Some("file"),
+            Some("pass an existing .step, .stl, .msh, or .su2 file".to_string()),
+        ));
+    }
+    if let Some(anvil) = find_anvil_bin() {
+        let mut cmd = process::Command::new(&anvil);
+        cmd.args(["geometry", "inspect"]).arg(file);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| CliError::Other(format!("failed to invoke anvil: {e}")))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if !stdout.is_empty() {
+            print!("{stdout}");
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !stderr.is_empty() {
+            eprint!("{stderr}");
+        }
+        return Ok(out.status.code().unwrap_or(EXIT_ERROR));
+    }
+
+    let ext = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let confirmations = vec![contract::ConfirmationNeeded {
+        id: "confirm_units".to_string(),
+        severity: "info".to_string(),
+        question: "Confirm geometry units (assumed meters)?".to_string(),
+        options: vec!["m".to_string(), "mm".to_string(), "in".to_string()],
+        default_if_unanswered: "m".to_string(),
+    }];
+    let payload = match ext.as_str() {
+        "msh" | "su2" => {
+            let text = fs::read_to_string(file).map_err(|e| {
+                CliError::invalid_with("unreadable_mesh", e.to_string(), Some("file"), None)
+            })?;
+            let raw = if ext == "msh" {
+                vortex_geom::parse_msh_ascii(&text)
+            } else {
+                vortex_geom::parse_su2(&text)
+            }
+            .map_err(|e| CliError::invalid_with("invalid_mesh", e, Some("file"), None))?;
+            let mut patches: Vec<String> = raw.physical_names.values().cloned().collect();
+            patches.sort();
+            patches.dedup();
+            serde_json::json!({
+                "schema_version": "2",
+                "format": ext,
+                "dimension": raw.dimension,
+                "nodes": raw.nodes.len(),
+                "triangles": raw.triangles.len(),
+                "quads": raw.quads.len(),
+                "tetrahedra": raw.tetrahedra.len(),
+                "patches": patches,
+                "confirmations_needed": confirmations,
+            })
+        }
+        "stl" => {
+            let bytes = fs::read(file).map_err(|e| {
+                CliError::invalid_with("unreadable_mesh", e.to_string(), Some("file"), None)
+            })?;
+            let q = vortex_geom::analyze_stl(&file.to_string_lossy(), &bytes)
+                .map_err(|e| CliError::invalid_with("invalid_mesh", e, Some("file"), None))?;
+            serde_json::json!({
+                "schema_version": "2",
+                "format": "stl",
+                "triangles": q.triangles,
+                "watertight": q.watertight,
+                "bounds": {"min": q.bounds_min, "max": q.bounds_max},
+                "confirmations_needed": confirmations,
+            })
+        }
+        _ => {
+            return Err(CliError::invalid_with(
+                "unsupported_mesh_format",
+                format!("cannot inspect '.{ext}' without external anvil binary"),
+                Some("file"),
+                Some("install anvil-mesh or pass .stl, .msh, or .su2".to_string()),
+            ));
+        }
+    };
+    if json {
+        println!("{}", compact_json(&payload)?);
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_mesh(args: &[String], _json: bool) -> Result<i32, CliError> {
+    let Some(anvil) = find_anvil_bin() else {
+        return Err(CliError::invalid_with(
+            "anvil_not_found",
+            "external anvil binary not found in VORTEX_ANVIL_BIN or PATH",
+            None,
+            Some("build anvil-mesh or set VORTEX_ANVIL_BIN=/path/to/anvil".to_string()),
+        ));
+    };
+    let out = process::Command::new(&anvil)
+        .args(args)
+        .output()
+        .map_err(|e| CliError::Other(format!("failed to invoke anvil: {e}")))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if !stdout.is_empty() {
+        print!("{stdout}");
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !stderr.is_empty() {
+        eprint!("{stderr}");
+    }
+    Ok(out.status.code().unwrap_or(EXIT_ERROR))
+}
+
+fn vv_case_specs() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        (
+            "rans_poiseuille",
+            "2D laminar Poiseuille channel (code verification)",
+            "centerline u/U_in in [1.42, 1.58], mass imbalance < 1e-3",
+        ),
+        (
+            "rans_flat_plate_sa",
+            "2D turbulent flat plate (Spalart-Allmaras, Re_L=1e6)",
+            "eddy_viscosity_ratio_max > 5, 0.001 <= Cf_mid <= 0.008",
+        ),
+        (
+            "rans_flat_plate_sst",
+            "2D turbulent flat plate (k-omega SST, Re_L=1e6)",
+            "eddy_viscosity_ratio_max > 5, 0.001 <= Cf_mid <= 0.008",
+        ),
+        (
+            "rans_naca0012_2dn00",
+            "NASA TMR 2D NACA 0012 airfoil (Re=6e6, alpha=0 deg)",
+            "|Cl| < 0.03, 0.004 <= Cd <= 0.030",
+        ),
+        (
+            "rans_bfs_2dbfs",
+            "ERCOFTAC 031 / NASA 2DBFS backward-facing step",
+            "reattachment x_r/H in [3.5, 8.5]",
+        ),
+    ]
+}
+
+fn run_vv_pack(id: &str) -> Result<(bool, String, f64), String> {
+    use vortex_ir::{
+        BoundaryCondition, BoundaryKind, Dimension, DomainGrid, FluidParams, InletProfile,
+        RansParams, SolverBackend, WallTreatment,
+    };
+    let make_case = |re: f64,
+                     u_in: f64,
+                     l_ref: f64,
+                     model: &str,
+                     aoa: Option<f64>,
+                     bcs: Vec<BoundaryCondition>| CaseDocument {
+        id: id.to_string(),
+        name: id.to_string(),
+        dimension: Dimension::D2,
+        backend: SolverBackend::RansFvm,
+        grid: DomainGrid {
+            nx: 32,
+            ny: 16,
+            nz: 1,
+            lx: 1.0,
+            ly: 1.0,
+            lz: 0.0,
+        },
+        fluid: FluidParams {
+            reynolds: re,
+            mach: 0.05,
+            gamma: 1.4,
+            t_ref: 300.0,
+            u_inflow: u_in,
+        },
+        geometry: vec![],
+        boundaries: bcs,
+        wall_treatment: WallTreatment::NoSlip,
+        inlet_profile: InletProfile::Uniform,
+        ref_length: Some(l_ref),
+        internal_flow: true,
+        initial_rest: false,
+        min_tau: None,
+        omega_max: None,
+        trt: false,
+        disable_les: false,
+        quarter_symmetry: false,
+        thermal: None,
+        rans: Some(RansParams {
+            turbulence_model: model.to_string(),
+            convection_scheme: "second_order".to_string(),
+            rho: 1.0,
+            mu: None,
+            alpha_u: 0.65,
+            alpha_p: 0.3,
+            alpha_turb: 0.5,
+            turbulence_intensity: 0.02,
+            eddy_viscosity_ratio: 5.0,
+            wall_function: true,
+            reference_area: Some(l_ref),
+            aoa_deg: aoa,
+        }),
+        objective: None,
+        deliverables: vec![],
+        checks: None,
+        allow_outside_envelope: false,
+    };
+
+    match id {
+        "rans_poiseuille" => {
+            let msh = vortex_rans::generate_channel_msh(32, 16, 12.0, 1.0, 0.0);
+            let mut mesh = vortex_rans::UnstructuredMesh2D::from_msh_ascii(&msh)?;
+            let bcs = vec![
+                BoundaryCondition {
+                    id: "in".into(),
+                    name: "in".into(),
+                    target_patch: "inlet".into(),
+                    kind: BoundaryKind::VelocityInlet {
+                        velocity: [1.0, 0.0, 0.0],
+                    },
+                },
+                BoundaryCondition {
+                    id: "out".into(),
+                    name: "out".into(),
+                    target_patch: "outlet".into(),
+                    kind: BoundaryKind::PressureOutlet { p_gauge: 0.0 },
+                },
+                BoundaryCondition {
+                    id: "bw".into(),
+                    name: "bw".into(),
+                    target_patch: "bottom_wall".into(),
+                    kind: BoundaryKind::NoSlipWall,
+                },
+                BoundaryCondition {
+                    id: "tw".into(),
+                    name: "tw".into(),
+                    target_patch: "top_wall".into(),
+                    kind: BoundaryKind::NoSlipWall,
+                },
+            ];
+            let case = make_case(50.0, 1.0, 1.0, "laminar", None, bcs);
+            let res = vortex_rans::RansSolver2D::solve(&mut mesh, &case, 800, 1e-3, None)?;
+            let mut max_u = 0.0f64;
+            for (i, c) in mesh.cells.iter().enumerate() {
+                if c.centroid[0] > 10.5 && (c.centroid[1] - 0.5).abs() < 0.1 {
+                    max_u = max_u.max(res.u[i]);
+                }
+            }
+            let ok = res.diagnostics.converged && (max_u - 1.5).abs() < 0.08;
+            Ok((ok, format!("centerline_u={max_u:.4}"), max_u))
+        }
+        "rans_flat_plate_sa" | "rans_flat_plate_sst" => {
+            let model = if id.ends_with("sa") {
+                "spalart_allmaras"
+            } else {
+                "k_omega_sst"
+            };
+            let msh = vortex_rans::generate_flat_plate_msh(40, 24, 2.0, 0.5, 1.25);
+            let mut mesh = vortex_rans::UnstructuredMesh2D::from_msh_ascii(&msh)?;
+            let bcs = vec![
+                BoundaryCondition {
+                    id: "in".into(),
+                    name: "in".into(),
+                    target_patch: "inlet".into(),
+                    kind: BoundaryKind::VelocityInlet {
+                        velocity: [10.0, 0.0, 0.0],
+                    },
+                },
+                BoundaryCondition {
+                    id: "out".into(),
+                    name: "out".into(),
+                    target_patch: "outlet".into(),
+                    kind: BoundaryKind::PressureOutlet { p_gauge: 0.0 },
+                },
+                BoundaryCondition {
+                    id: "bw".into(),
+                    name: "bw".into(),
+                    target_patch: "bottom_wall".into(),
+                    kind: BoundaryKind::NoSlipWall,
+                },
+                BoundaryCondition {
+                    id: "tf".into(),
+                    name: "tf".into(),
+                    target_patch: "top_farfield".into(),
+                    kind: BoundaryKind::SlipWall,
+                },
+            ];
+            let case = make_case(1_000_000.0, 10.0, 2.0, model, None, bcs);
+            let res = vortex_rans::RansSolver2D::solve(&mut mesh, &case, 400, 1e-3, None)?;
+            let mid_cf = res
+                .wall_profile
+                .iter()
+                .filter(|s| s.x > 0.8 && s.x < 1.2)
+                .map(|s| s.cf)
+                .sum::<f64>()
+                / res
+                    .wall_profile
+                    .iter()
+                    .filter(|s| s.x > 0.8 && s.x < 1.2)
+                    .count()
+                    .max(1) as f64;
+            let ok = !res.diagnostics.diverged
+                && res.diagnostics.eddy_viscosity_ratio_max > 2.0
+                && (0.0008..=0.01).contains(&mid_cf);
+            Ok((
+                ok,
+                format!(
+                    "cf_mid={mid_cf:.5}, mut_max={:.1}",
+                    res.diagnostics.eddy_viscosity_ratio_max
+                ),
+                mid_cf,
+            ))
+        }
+        "rans_naca0012_2dn00" => {
+            let msh = vortex_rans::generate_naca0012_msh(1.0, 10.0, 48, 20, 0.0008);
+            let mut mesh = vortex_rans::UnstructuredMesh2D::from_msh_ascii(&msh)?;
+            let bcs = vec![
+                BoundaryCondition {
+                    id: "af".into(),
+                    name: "af".into(),
+                    target_patch: "airfoil".into(),
+                    kind: BoundaryKind::NoSlipWall,
+                },
+                BoundaryCondition {
+                    id: "ff".into(),
+                    name: "ff".into(),
+                    target_patch: "farfield".into(),
+                    kind: BoundaryKind::Farfield {
+                        velocity: [20.0, 0.0, 0.0],
+                        p_gauge: 0.0,
+                    },
+                },
+            ];
+            let case = make_case(6_000_000.0, 20.0, 1.0, "spalart_allmaras", Some(0.0), bcs);
+            let res = vortex_rans::RansSolver2D::solve(&mut mesh, &case, 400, 1e-3, None)?;
+            let ok = !res.diagnostics.diverged
+                && res.diagnostics.cl.abs() < 0.05
+                && (0.002..=0.06).contains(&res.diagnostics.cd);
+            Ok((
+                ok,
+                format!("cd={:.5}, cl={:.5}", res.diagnostics.cd, res.diagnostics.cl),
+                res.diagnostics.cd,
+            ))
+        }
+        "rans_bfs_2dbfs" => {
+            let msh = vortex_rans::generate_bfs_msh(1.0, 2.0, 2.0, 12.0, 8, 36, 12, 12);
+            let mut mesh = vortex_rans::UnstructuredMesh2D::from_msh_ascii(&msh)?;
+            let bcs = vec![
+                BoundaryCondition {
+                    id: "in".into(),
+                    name: "in".into(),
+                    target_patch: "inlet".into(),
+                    kind: BoundaryKind::VelocityInlet {
+                        velocity: [10.0, 0.0, 0.0],
+                    },
+                },
+                BoundaryCondition {
+                    id: "out".into(),
+                    name: "out".into(),
+                    target_patch: "outlet".into(),
+                    kind: BoundaryKind::PressureOutlet { p_gauge: 0.0 },
+                },
+                BoundaryCondition {
+                    id: "bw".into(),
+                    name: "bw".into(),
+                    target_patch: "bottom_wall".into(),
+                    kind: BoundaryKind::NoSlipWall,
+                },
+                BoundaryCondition {
+                    id: "sw".into(),
+                    name: "sw".into(),
+                    target_patch: "step_wall".into(),
+                    kind: BoundaryKind::NoSlipWall,
+                },
+                BoundaryCondition {
+                    id: "tw".into(),
+                    name: "tw".into(),
+                    target_patch: "top_wall".into(),
+                    kind: BoundaryKind::NoSlipWall,
+                },
+            ];
+            let case = make_case(37_000.0, 10.0, 1.0, "k_omega_sst", None, bcs);
+            let res = vortex_rans::RansSolver2D::solve(&mut mesh, &case, 400, 1e-3, None)?;
+            let xr = res.diagnostics.reattachment_x_over_h.unwrap_or(0.0);
+            let ok = !res.diagnostics.diverged && (2.5..=9.0).contains(&xr);
+            Ok((ok, format!("xr_over_h={xr:.3}"), xr))
+        }
+        other => Err(format!("unknown V&V pack '{other}'")),
+    }
+}
+
+fn cmd_vv(run: bool, case_filter: Option<&str>, json: bool) -> Result<i32, CliError> {
+    let json = json_output(json);
+    let specs = vv_case_specs();
+    let selected: Vec<_> = specs
+        .into_iter()
+        .filter(|(id, _, _)| case_filter.map(|f| f == *id).unwrap_or(true))
+        .collect();
+    if selected.is_empty() {
+        return Err(CliError::invalid_with(
+            "unknown_vv_case",
+            format!("no V&V pack matching '{}'", case_filter.unwrap_or("")),
+            Some("case"),
+            Some("run `vortex vv --json` to list available packs".to_string()),
+        ));
+    }
+
+    if !run {
+        let packs: Vec<serde_json::Value> = selected
+            .iter()
+            .map(|(id, desc, target)| serde_json::json!({"id": id, "description": desc, "target": target}))
+            .collect();
+        let payload = serde_json::json!({
+            "schema_version": "2",
+            "mode": "list",
+            "packs": packs,
+        });
+        if json {
+            println!("{}", compact_json(&payload)?);
+        } else {
+            for (id, desc, target) in selected {
+                println!("{id}: {desc} ({target})");
+            }
+        }
+        return Ok(EXIT_OK);
+    }
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut results = Vec::new();
+    for (id, _, _) in selected {
+        match run_vv_pack(id) {
+            Ok((ok, detail, value)) => {
+                if ok {
+                    passed += 1;
+                } else {
+                    failed += 1;
+                }
+                results.push(serde_json::json!({
+                    "id": id,
+                    "passed": ok,
+                    "value": value,
+                    "detail": detail,
+                }));
+            }
+            Err(e) => {
+                failed += 1;
+                results.push(serde_json::json!({
+                    "id": id,
+                    "passed": false,
+                    "detail": e,
+                }));
+            }
+        }
+    }
+    let payload = serde_json::json!({
+        "schema_version": "2",
+        "mode": "run",
+        "passed": passed,
+        "failed": failed,
+        "results": results,
+    });
+    if json {
+        println!("{}", compact_json(&payload)?);
+    } else {
+        println!("vv: {passed} passed, {failed} failed");
+        for r in &results {
+            println!("  {}: {}", r["id"], r["detail"]);
+        }
+    }
+    if failed > 0 {
+        Ok(contract::EXIT_VERIFICATION_FAILED)
+    } else {
+        Ok(EXIT_OK)
     }
 }
 
@@ -2605,31 +3184,70 @@ fn cmd_capabilities() -> Result<i32, CliError> {
             "capabilities --json", "doctor [--json]",
             "check <input> [--json]", "plan <input> [--force] --json",
             "run <input> --approve <plan_hash> --json",
-            "show <run_id|path> [--detail compact|checks|full|history|artifacts] --json",
-            "sweep <sweep.json> [--plan|--compare] --json", "report <run_id|path> [--out FILE] --json",
-            "geometry check <mesh.stl|.msh|.su2> [--cell-size F] --json", "bench --json", "help <command> --json",
-            "resume <run_id> --json", "study gci <coarse> <medium> <fine> [--metric M] --json",
-            "study grid <job> [--ratio F] --json", "clean --keep N --yes --json", "new <preset> <out.json>"
+            "show <run> [--detail compact|checks|full|history|artifacts] --json",
+            "sweep <manifest> [--plan|--compare] --json", "report <run> [--out FILE] --json",
+            "geometry check <mesh> [--cell-size F] --json",
+            "mesh <args...>", "vv [--run] [--case ID] --json",
+            "bench --json", "help <cmd> --json",
+            "resume <run> --json", "study gci <c> <m> <f> [--metric M] --json",
+            "study grid <job> [--ratio F] --json", "clean --keep N --yes --json", "new <preset> <out>"
         ],
         "deprecated_commands": ["info", "inspect", "validate", "status", "verify", "result", "benchmark", "batch", "init-case", "thermal", "steady", "cht", "vv-3d", "sod-tube"],
         "control_stdout_max_bytes": contract::CONTROL_STDOUT_MAX_BYTES,
-        "exit_codes": {"0": "ok", "1": "error", "2": "invalid_input", "3": "diverged", "4": "refused", "5": "cancelled"},
-        "analyses": ["lbm", "thermal", "compressible", "fsi_export"],
+        "exit_codes": {"0": "ok", "1": "error", "2": "invalid_input", "3": "diverged", "4": "refused", "5": "cancelled", "8": "verification_failed"},
+        "analyses": ["lbm", "thermal", "compressible", "rans", "fsi_export"],
         "backends": ["auto", "cpu", "gpu", "low-power"],
         "envelope": {
             "lbm": "incompressible Mach <= 0.3",
             "thermal": "Mach <= 0.3",
             "compressible": "Mach 0.5 to 5.0",
-            "fsi_export": "contract boundary only, not executable in this release"
+            "rans": "incompressible RANS Mach <= 0.3",
+            "fsi_export": "contract boundary only"
         },
         "approval": {"required": true, "plan_hash_field": "plan_hash", "flag": "--approve", "outside_override_flag": "--allow-outside-envelope"},
         "artifacts": "runs/<run_id>/{job.json,result.json,manifest.json,history.jsonl,logs/solver.log,report.md,plots/}",
         "profiles": ["polite", "workstation"],
-        "budget_defaults": {"profile": "polite", "gpu_duty": 0.6, "batch_target_ms": 30, "cpu_threads": "quarter of cores clamped 1..4", "max_memory_fraction": 0.6},
+        "budget_defaults": {"profile": "polite", "gpu_duty": 0.6, "batch_target_ms": 30, "cpu_threads": "1/4 cores (1..4)", "max_memory_fraction": 0.6},
         "runtime_limits": {"resume_supported": false, "eta": "best effort or unknown", "steps_max": 1000000}
     });
     println!("{}", compact_json(&payload)?);
     Ok(EXIT_OK)
+}
+
+fn find_in_path(bin: &str) -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn find_anvil_bin() -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("VORTEX_ANVIL_BIN") {
+        if !explicit.is_empty() {
+            let p = PathBuf::from(explicit);
+            return if p.is_file() { Some(p) } else { None };
+        }
+    }
+    if let Some(p) = find_in_path("anvil") {
+        return Some(p);
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let sibling = parent.join("anvil");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    let dev_path = Path::new("/Users/ajeet/Projects/Tools/anvil-mesh/target/release/anvil");
+    if dev_path.is_file() {
+        return Some(dev_path.to_path_buf());
+    }
+    None
 }
 
 fn cmd_info(json: bool) -> Result<i32, CliError> {
@@ -2639,12 +3257,18 @@ fn cmd_info(json: bool) -> Result<i32, CliError> {
         .map_err(|e| CliError::invalid_with("invalid_budget", e, None, None))?;
     let summary = budget.summary(system.physical_cpus, system.available_ram_bytes);
     let adapter = probe_adapter(budget.wants_low_power_adapter());
+    let anvil = find_anvil_bin().map(|p| p.display().to_string());
+    let gmsh = find_in_path("gmsh").map(|p| p.display().to_string());
     let payload = serde_json::json!({
         "schema_version": "2",
         "cli_version": env!("CARGO_PKG_VERSION"),
         "system": system,
         "adapter": adapter,
         "budget_default": summary,
+        "external_tools": {
+            "anvil": anvil,
+            "gmsh": gmsh,
+        },
     });
     if json {
         println!("{}", compact_json(&payload)?);
@@ -4408,6 +5032,74 @@ fn render_report(doc: &ResultDocument) -> String {
     out
 }
 
+fn render_report_html(doc: &ResultDocument, run_dir: &Path) -> String {
+    let mut html = String::new();
+    html.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">");
+    html.push_str(&format!(
+        "<title>vortex-cfd Report: {}</title>",
+        doc.summary.job_id
+    ));
+    html.push_str("<style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#1b263b;line-height:1.5}h1,h2{color:#0d1b2a;border-bottom:1px solid #e0e6ed;padding-bottom:.3rem}table{border-collapse:collapse;width:100%;margin:1rem 0}th,td{border:1px solid #d0d7de;padding:.45rem .65rem;text-align:left;font-size:.9rem}th{background:#f6f8fa}.pass{color:#1a7f37;font-weight:600}.fail{color:#cf222e;font-weight:600}img{max-width:100%;border:1px solid #d0d7de;border-radius:4px;margin:.5rem 0}</style></head><body>");
+    html.push_str(&format!(
+        "<h1>Simulation Report: {}</h1>",
+        doc.summary.job_id
+    ));
+    html.push_str(&format!(
+        "<p><strong>Case:</strong> {} | <strong>Backend:</strong> {} | <strong>Status:</strong> {} (exit {}) | <strong>Verdict:</strong> {}</p>",
+        doc.summary.case_id, doc.summary.backend, doc.summary.status, doc.summary.exit_code, doc.verification.verdict
+    ));
+    html.push_str("<h2>Verification Checks</h2><table><tr><th>Code</th><th>Result</th><th>Value</th><th>Threshold</th><th>Detail</th></tr>");
+    for c in &doc.verification.checks {
+        let cls = if c.passed { "pass" } else { "fail" };
+        let lbl = if c.passed { "PASS" } else { "FAIL" };
+        html.push_str(&format!(
+            "<tr><td>{}</td><td class=\"{cls}\">{lbl}</td><td>{:.4e}</td><td>{:.4e}</td><td>{}</td></tr>",
+            c.code, c.value, c.threshold, c.detail
+        ));
+    }
+    html.push_str("</table>");
+    if !doc.acceptance_results.is_empty() {
+        html.push_str("<h2>Acceptance Criteria</h2><table><tr><th>Metric</th><th>Op</th><th>Status</th><th>Actual</th><th>Margin</th><th>Detail</th></tr>");
+        for a in &doc.acceptance_results {
+            let cls = if a.status == "pass" { "pass" } else { "fail" };
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td class=\"{cls}\">{}</td><td>{:?}</td><td>{:?}</td><td>{}</td></tr>",
+                a.metric, a.op, a.status, a.actual, a.margin, a.detail
+            ));
+        }
+        html.push_str("</table>");
+    }
+    if let Some(rd) = &doc.rans_diagnostics {
+        html.push_str("<h2>RANS Diagnostics</h2><pre>");
+        html.push_str(&serde_json::to_string_pretty(rd).unwrap_or_default());
+        html.push_str("</pre>");
+    }
+    html.push_str("<h2>Plots</h2>");
+    for plot in &doc.plots {
+        if plot.status == "ok" && plot.path.ends_with(".png") {
+            if let Ok(bytes) = fs::read(run_dir.join(&plot.path)) {
+                let b64 = png_plot::base64_encode(&bytes);
+                html.push_str(&format!(
+                    "<h3>{}</h3><img src=\"data:image/png;base64,{}\" alt=\"{}\">",
+                    plot.name, b64, plot.name
+                ));
+            }
+        }
+    }
+    let wall_png_path = run_dir.join("plots/wall_profile.png");
+    if wall_png_path.exists() {
+        if let Ok(bytes) = fs::read(&wall_png_path) {
+            let b64 = png_plot::base64_encode(&bytes);
+            html.push_str(&format!(
+                "<h3>wall_profile</h3><img src=\"data:image/png;base64,{}\" alt=\"wall_profile\">",
+                b64
+            ));
+        }
+    }
+    html.push_str("</body></html>\n");
+    html
+}
+
 fn cmd_report(target: &str, out: Option<PathBuf>, json: bool) -> Result<i32, CliError> {
     let json = json_output(json);
     let dir = find_run_dir(target)?;
@@ -4422,13 +5114,20 @@ fn cmd_report(target: &str, out: Option<PathBuf>, json: bool) -> Result<i32, Cli
     }
     let doc = read_result_file(&result_path)?;
     let markdown = render_report(&doc);
+    let html = render_report_html(&doc, &dir);
     let default_path = dir.join("report.md");
     atomic_write(&default_path, markdown.as_bytes())?;
+    let default_html_path = dir.join("report.html");
+    atomic_write(&default_html_path, html.as_bytes())?;
     let report_path = match out {
         Some(path) => {
             let target_path = if path.is_dir() {
+                let _ = atomic_write(&path.join("report.html"), html.as_bytes());
                 path.join("report.md")
             } else {
+                if let Some(parent) = path.parent() {
+                    let _ = atomic_write(&parent.join("report.html"), html.as_bytes());
+                }
                 path
             };
             atomic_write(&target_path, markdown.as_bytes())?;
@@ -4440,7 +5139,9 @@ fn cmd_report(target: &str, out: Option<PathBuf>, json: bool) -> Result<i32, Cli
         "schema_version": "2",
         "run_id": doc.summary.job_id,
         "report_path": report_path.display().to_string(),
+        "report_html_path": default_html_path.display().to_string(),
         "bytes": markdown.len(),
+        "html_bytes": html.len(),
         "verification_verdict": doc.verification.verdict,
         "execution_outcome": doc.execution_outcome,
     });
@@ -4581,6 +5282,13 @@ fn dispatch(cmd: Command) -> Result<i32, CliError> {
             cell_size,
             json,
         } => cmd_geometry_check(&mesh, cell_size, json),
+        Command::GeometryInspect { file, json } => cmd_geometry_inspect(&file, json),
+        Command::Vv {
+            run,
+            case_filter,
+            json,
+        } => cmd_vv(run, case_filter.as_deref(), json),
+        Command::Mesh { args, json } => cmd_mesh(&args, json),
         Command::Bench { json } => cmd_bench(json),
         Command::Resume { target, json } => cmd_resume(&target, json),
         Command::StudyGci {

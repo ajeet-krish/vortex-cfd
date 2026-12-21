@@ -37,7 +37,8 @@
       "type": "string",
       "enum": [
         "lbm",
-        "thermal"
+        "thermal",
+        "rans"
       ],
       "default": "lbm"
     },
@@ -116,6 +117,21 @@
     "allow_outside_envelope": {
       "type": "boolean",
       "default": false
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["metric", "op"],
+        "properties": {
+          "metric": {"type": "string", "minLength": 1},
+          "op": {"type": "string", "enum": ["le", "ge", "between", "approx"]},
+          "target": {"type": "number"},
+          "min": {"type": "number"},
+          "max": {"type": "number"}
+        }
+      }
     },
     "checks": {
       "type": "object",

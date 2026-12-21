@@ -69,8 +69,10 @@ pub(crate) fn sha256_file(path: &Path) -> Result<String, std::io::Error> {
 pub(crate) fn artifact_kind(path: &str) -> &'static str {
     if path.ends_with(".vtk") {
         "vtk"
-    } else if path.ends_with(".svg") {
+    } else if path.ends_with(".svg") || path.ends_with(".png") {
         "plot"
+    } else if path.ends_with(".html") {
+        "html"
     } else if path.ends_with(".bin") {
         "binary"
     } else if path.ends_with(".jsonl") {
@@ -89,10 +91,13 @@ pub enum SolverKind {
     Lbm,
     Thermal,
     Compressible,
+    Rans,
 }
 
 pub fn solver_kind(input: &Input) -> SolverKind {
-    if input.analysis == "thermal" {
+    if input.analysis == "rans" || input.case.backend == SolverBackend::RansFvm {
+        SolverKind::Rans
+    } else if input.analysis == "thermal" {
         SolverKind::Thermal
     } else if input.case.backend == SolverBackend::CompressibleFvm {
         SolverKind::Compressible
@@ -104,7 +109,7 @@ pub fn solver_kind(input: &Input) -> SolverKind {
 pub fn prefers_gpu_for(kind: SolverKind, case: &CaseDocument, backend: RunBackend) -> bool {
     match kind {
         SolverKind::Thermal => backend != RunBackend::Cpu,
-        SolverKind::Compressible => false,
+        SolverKind::Compressible | SolverKind::Rans => false,
         SolverKind::Lbm => match backend {
             RunBackend::Cpu => false,
             RunBackend::Gpu | RunBackend::LowPower => true,
@@ -116,7 +121,7 @@ pub fn prefers_gpu_for(kind: SolverKind, case: &CaseDocument, backend: RunBacken
 pub fn gpu_lock_needed(kind: SolverKind, case: &CaseDocument, backend: RunBackend) -> bool {
     match kind {
         SolverKind::Thermal => backend != RunBackend::Cpu,
-        SolverKind::Compressible => false,
+        SolverKind::Compressible | SolverKind::Rans => false,
         SolverKind::Lbm => case.dimension == Dimension::D3 && backend != RunBackend::Cpu,
     }
 }
@@ -191,6 +196,23 @@ pub fn estimate_for_input(
                 EstimateBackend::GpuThermal
             };
             estimate_resources(g.nx, g.ny, 1, Dimension::D2, true, backend)
+        }
+        SolverKind::Rans => {
+            let mut e = estimate_resources(
+                g.nx.max(1),
+                g.ny.max(1),
+                1,
+                Dimension::D2,
+                false,
+                EstimateBackend::CompressibleFvm,
+            );
+            e.bytes_per_node = 512;
+            e.fixed_overhead_bytes = 8 * 1024 * 1024;
+            e.estimated_bytes = e
+                .cells
+                .saturating_mul(e.bytes_per_node)
+                .saturating_add(e.fixed_overhead_bytes);
+            e
         }
     };
     if avg_from > 0 && kind == SolverKind::Lbm && input.case.dimension == Dimension::D3 {
@@ -1128,6 +1150,115 @@ fn exec_thermal_2d(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn exec_rans_2d(
+    input: &Input,
+    case: &CaseDocument,
+    steps: u32,
+    residual_tol: f64,
+    budget: &RunBudget,
+    logger: &Logger,
+    target_dir: &Path,
+) -> Result<ExecOutcome, CliError> {
+    let base_dir = input
+        .input_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut mesh = vortex_rans::RansSolver2D::load_mesh_from_case(case, Some(base_dir))
+        .map_err(|e| CliError::invalid_with("invalid_mesh", e, Some("case.geometry"), None))?;
+    let cancel_flag = budget.cancel.clone();
+    let cancel_cb = move || cancel_flag.load(Ordering::Relaxed);
+    let res = vortex_rans::RansSolver2D::solve(
+        &mut mesh,
+        case,
+        steps as usize,
+        residual_tol,
+        Some(&cancel_cb),
+    )
+    .map_err(|e| CliError::invalid_with("invalid_rans_config", e, Some("case"), None))?;
+
+    let mut conventions = crate::checks::base_conventions(case, "rans");
+    conventions.model = format!(
+        "2D steady incompressible RANS ({}, {})",
+        res.diagnostics.turbulence_model, res.diagnostics.convection_scheme
+    );
+    conventions.units = "SI (m, s, kg/m^3, Pa)".to_string();
+    conventions.notes.push(format!(
+        "y+ min/mean/max: {:.2}/{:.2}/{:.2}; max eddy viscosity ratio: {:.2}",
+        res.diagnostics.y_plus_min,
+        res.diagnostics.y_plus_mean,
+        res.diagnostics.y_plus_max,
+        res.diagnostics.eddy_viscosity_ratio_max
+    ));
+
+    let mut outputs = Vec::new();
+    let diag_text = serde_json::to_string_pretty(&res.diagnostics)
+        .map_err(|e| CliError::Other(format!("failed to serialize rans_diagnostics.json: {e}")))?;
+    atomic_write(
+        &target_dir.join("rans_diagnostics.json"),
+        format!("{diag_text}\n").as_bytes(),
+    )?;
+    outputs.push("rans_diagnostics.json".to_string());
+
+    let wall_text = serde_json::to_string(&res.wall_profile)
+        .map_err(|e| CliError::Other(format!("failed to serialize wall_profile.json: {e}")))?;
+    atomic_write(&target_dir.join("wall_profile.json"), wall_text.as_bytes())?;
+    outputs.push("wall_profile.json".to_string());
+
+    if let Some(plot) = crate::checks::write_wall_profile_plot_png(&res.wall_profile, target_dir) {
+        if plot.status == "ok" {
+            outputs.push(plot.path);
+        }
+    }
+
+    let history: Vec<HistoryRow> = res
+        .history
+        .iter()
+        .map(|h| HistoryRow {
+            step: h.step,
+            residual: h.res_max as f32,
+            max_speed: h.max_speed as f32,
+            mass: 1.0,
+            cd: h.cd as f32,
+            cl: h.cl as f32,
+        })
+        .collect();
+    let last_h = res.history.last();
+    let max_speed = last_h.map(|h| h.max_speed as f32).unwrap_or(0.0);
+    let residual = res.diagnostics.final_res_max as f32;
+    let steps_completed = res.diagnostics.iterations as u64;
+    let cancelled = budget.cancel.load(Ordering::Relaxed)
+        && !res.diagnostics.converged
+        && !res.diagnostics.diverged;
+
+    logger.log(format!(
+        "rans finished iters={} converged={} diverged={} res_max={:.3e} cd={:.5} cl={:.5}",
+        res.diagnostics.iterations,
+        res.diagnostics.converged,
+        res.diagnostics.diverged,
+        res.diagnostics.final_res_max,
+        res.diagnostics.cd,
+        res.diagnostics.cl
+    ));
+
+    Ok(ExecOutcome {
+        backend: "RANS-FVM-CPU".to_string(),
+        steps_completed,
+        max_speed,
+        residual,
+        cd: res.diagnostics.cd as f32,
+        cl: res.diagnostics.cl as f32,
+        diverged: res.diagnostics.diverged,
+        cancelled,
+        outputs,
+        flux_history: Vec::new(),
+        force_history: Vec::new(),
+        history,
+        conventions,
+    })
+}
+
 fn run_cpu_thermal(
     cpu: &mut CpuThermalSolver2D,
     steps: u32,
@@ -1753,6 +1884,15 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
             &logger,
             &target_dir,
         )?,
+        SolverKind::Rans => {
+            let tol = input
+                .checks
+                .as_ref()
+                .and_then(|c| c.residual_tol)
+                .or_else(|| case.checks.as_ref().and_then(|c| c.residual_tol))
+                .unwrap_or(1e-3);
+            exec_rans_2d(&input, &case, steps, tol, &budget, &logger, &target_dir)?
+        }
     };
     done.store(true, Ordering::Relaxed);
     drop(_gpu_lock);
@@ -1800,7 +1940,7 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
     }
     let policy = crate::checks::resolve_policy(&case, input.checks.as_ref(), &input.analysis);
     let peak_rss = peak_rss_bytes();
-    let (verification, mut diagnostics) = evaluate_verification(&VerificationInputs {
+    let (mut verification, mut diagnostics) = evaluate_verification(&VerificationInputs {
         steps_requested: steps,
         steps_completed: outcome.steps_completed,
         diverged: outcome.diverged,
@@ -1812,6 +1952,119 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         backend_used: &outcome.backend,
         backend_requested: budget.backend.label(),
     });
+    // For steady RANS, early convergence before `steps_requested` satisfies step_limit.
+    let mut rans_diagnostics_json: Option<serde_json::Value> = None;
+    let mut metrics = std::collections::HashMap::new();
+    metrics.insert("residual".to_string(), outcome.residual as f64);
+    metrics.insert("max_speed".to_string(), outcome.max_speed as f64);
+    metrics.insert("cd".to_string(), outcome.cd as f64);
+    metrics.insert("cl".to_string(), outcome.cl as f64);
+    if kind == SolverKind::Rans {
+        if let Ok(raw_diag) = fs::read_to_string(target_dir.join("rans_diagnostics.json")) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_diag) {
+                if val.get("converged").and_then(|v| v.as_bool()) == Some(true) {
+                    for chk in &mut verification.checks {
+                        if chk.code == "step_limit" {
+                            chk.passed = true;
+                            chk.detail = "converged early before max iterations".to_string();
+                        }
+                        if chk.code == "force_convergence"
+                            && outcome.cd.is_finite()
+                            && outcome.cl.is_finite()
+                        {
+                            chk.passed = true;
+                        }
+                    }
+                    if (verification.verdict == "not_converged"
+                        || verification.verdict == "indeterminate")
+                        && verification.checks.iter().all(|c| c.passed)
+                    {
+                        verification.verdict = "converged".to_string();
+                    }
+                }
+                for key in [
+                    "y_plus_min",
+                    "y_plus_mean",
+                    "y_plus_max",
+                    "eddy_viscosity_ratio_mean",
+                    "eddy_viscosity_ratio_max",
+                    "net_mass_imbalance_rel",
+                    "reattachment_x_over_h",
+                    "iterations",
+                ] {
+                    if let Some(num) = val.get(key).and_then(|v| v.as_f64()) {
+                        metrics.insert(key.to_string(), num);
+                    }
+                }
+                if let Some(imb) = val.get("net_mass_imbalance_rel").and_then(|v| v.as_f64()) {
+                    for chk in &mut verification.checks {
+                        if chk.code == "mass_balance" {
+                            chk.value = imb;
+                            chk.passed = imb.is_finite() && imb <= chk.threshold;
+                            chk.detail = format!("boundary net mass imbalance {imb:.3e}");
+                        }
+                    }
+                    if !verification
+                        .checks
+                        .iter()
+                        .all(|c| c.code != "mass_balance" || c.passed)
+                    {
+                        verification.verdict = "failed_checks".to_string();
+                    }
+                }
+                if let Some(yp_max) = val.get("y_plus_max").and_then(|v| v.as_f64()) {
+                    if yp_max > 300.0 {
+                        diagnostics.push(Diagnostic {
+                            code: "rans_y_plus_warning".to_string(),
+                            severity: "warning".to_string(),
+                            message: format!(
+                                "wall y+ max {:.1} exceeds recommended log-law ceiling (300)",
+                                yp_max
+                            ),
+                            evidence: Vec::new(),
+                            suggested_actions: vec![crate::contract::SuggestedAction {
+                                action: "refine near-wall mesh spacing".to_string(),
+                                rationale: "high y+ reduces wall-function accuracy".to_string(),
+                                command: None,
+                            }],
+                        });
+                    }
+                }
+                rans_diagnostics_json = Some(val);
+            }
+        }
+    }
+    let acceptance_results =
+        crate::checks::evaluate_acceptance_criteria(&input.acceptance_criteria, &metrics);
+    let acceptance_failed = acceptance_results.iter().any(|a| a.status == "fail");
+    if acceptance_failed {
+        diagnostics.push(Diagnostic {
+            code: "acceptance_failed".to_string(),
+            severity: "error".to_string(),
+            message: "one or more acceptance_criteria failed".to_string(),
+            evidence: Vec::new(),
+            suggested_actions: vec![crate::contract::SuggestedAction {
+                action: "inspect acceptance_results in result.json".to_string(),
+                rationale: "computed metric fell outside declared acceptance bounds".to_string(),
+                command: None,
+            }],
+        });
+    }
+    let mut exit_code = exit_code;
+    if status == "ok" && (verification.verdict == "failed_checks" || acceptance_failed) {
+        exit_code = crate::contract::EXIT_VERIFICATION_FAILED;
+        diagnostics.push(Diagnostic {
+            code: "verification_failed".to_string(),
+            severity: "error".to_string(),
+            message: "mandatory verification or acceptance check failed (exit 8)".to_string(),
+            evidence: Vec::new(),
+            suggested_actions: vec![crate::contract::SuggestedAction {
+                action: "run vortex show <run_id> --detail checks --json".to_string(),
+                rationale: "inspect failed checks before trusting outputs".to_string(),
+                command: None,
+            }],
+        });
+    }
     if envelope.override_used {
         diagnostics.push(Diagnostic {
             code: "outside_envelope_override".to_string(),
@@ -2017,6 +2270,8 @@ pub fn run(args: &RunArgs) -> Result<i32, CliError> {
         plots,
         objective: input.objective.clone(),
         envelope: envelope.clone(),
+        acceptance_results,
+        rans_diagnostics: rans_diagnostics_json,
     };
     let result_text = serde_json::to_string_pretty(&doc)
         .map_err(|e| CliError::Other(format!("failed to serialize result.json: {e}")))?;

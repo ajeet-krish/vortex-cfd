@@ -13,7 +13,7 @@ use vortex_ir::{
 use vortex_lbm::RunBackend;
 use vortex_lbm::RunBudget;
 
-use crate::contract::CliError;
+use crate::contract::{AcceptanceCriterion, AssumptionRecord, CliError, ConfirmationNeeded};
 
 pub const JOB_SCHEMA_VERSION: &str = "1";
 
@@ -92,6 +92,8 @@ pub struct JobDocument {
     pub deliverables: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<CheckOverrides>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_criteria: Vec<AcceptanceCriterion>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_outside_envelope: bool,
 }
@@ -111,6 +113,7 @@ pub struct Input {
     pub objective: Option<String>,
     pub deliverables: Vec<String>,
     pub checks: Option<CheckOverrides>,
+    pub acceptance_criteria: Vec<AcceptanceCriterion>,
     pub allow_outside_envelope: bool,
 }
 
@@ -246,6 +249,7 @@ pub fn load_input(path: &Path) -> Result<Input, CliError> {
             objective,
             deliverables,
             checks,
+            acceptance_criteria: job.acceptance_criteria,
             allow_outside_envelope,
         })
     } else {
@@ -267,6 +271,7 @@ pub fn load_input(path: &Path) -> Result<Input, CliError> {
             objective,
             deliverables,
             checks,
+            acceptance_criteria: Vec::new(),
             allow_outside_envelope,
         })
     }
@@ -399,6 +404,20 @@ fn finite_vec3(v: [f64; 3]) -> bool {
 fn validate_boundaries(input: &Input, errors: &mut Vec<ValidationIssue>) {
     let case = &input.case;
     let dim = case.dimension;
+    let is_rans = input.analysis == "rans" || case.backend == SolverBackend::RansFvm;
+    if is_rans {
+        for (i, bc) in case.boundaries.iter().enumerate() {
+            if matches!(bc.kind, BoundaryKind::HeatFlux { .. }) {
+                errors.push(issue(
+                    "boundary_unsupported",
+                    "HeatFlux boundaries are not supported by steady incompressible RANS",
+                    Some(&format!("case.boundaries[{i}].kind")),
+                    Some("use NoSlipWall, SlipWall, VelocityInlet, PressureOutlet, or Farfield"),
+                ));
+            }
+        }
+        return;
+    }
     let compressible =
         case.backend == SolverBackend::CompressibleFvm && input.analysis != "thermal";
     let has_moving = case
@@ -554,6 +573,14 @@ fn validate_boundaries(input: &Input, errors: &mut Vec<ValidationIssue>) {
                     Some("use SlipWall, or case.quarter_symmetry for a 3D quarter domain"),
                 ));
             }
+            BoundaryKind::Farfield { .. } => {
+                errors.push(issue(
+                    "boundary_unsupported",
+                    "Farfield boundaries are supported only by the RANS solver",
+                    Some(&format!("{field}.kind")),
+                    Some("use PressureOutlet or VelocityInlet for LBM/compressible cases"),
+                ));
+            }
         }
     }
     if moving_count > 1 {
@@ -587,6 +614,9 @@ pub fn boundary_mapping_summary(case: &CaseDocument) -> String {
                 format!("moving_wall(u={:.4})", velocity[0])
             }
             BoundaryKind::HeatFlux { q_w_m2 } => format!("heat_flux(q={:.4})", q_w_m2),
+            BoundaryKind::Farfield { velocity, p_gauge } => {
+                format!("farfield(u={:.4},p={:.4})", velocity[0], p_gauge)
+            }
         };
         parts.push(format!("{}={}", bc.target_patch, detail));
     }
@@ -598,6 +628,7 @@ fn validate_geometry(input: &Input, errors: &mut Vec<ValidationIssue>) {
     let dim = case.dimension;
     let compressible =
         case.backend == SolverBackend::CompressibleFvm && input.analysis != "thermal";
+    let is_rans = input.analysis == "rans" || case.backend == SolverBackend::RansFvm;
     let is_3d_solver = dim == Dimension::D3;
     let base_dir = input
         .input_path
@@ -759,6 +790,59 @@ fn validate_geometry(input: &Input, errors: &mut Vec<ValidationIssue>) {
                 offset,
                 invert_mask: _,
             } => {
+                if is_rans {
+                    if is_3d_solver {
+                        errors.push(issue(
+                            "invalid_rans_config",
+                            "vortex-rans currently supports 2D meshes only",
+                            Some(&format!("{field}.kind")),
+                            Some("provide a 2D .msh or .su2 mesh with Dimension::D2"),
+                        ));
+                        continue;
+                    }
+                    if !matches!(format, MeshFormat::Msh | MeshFormat::Su2) {
+                        errors.push(issue(
+                            "unsupported_geometry_format",
+                            format!("RANS requires Msh or Su2 mesh format, got {:?}", format),
+                            Some(&format!("{field}.kind.format")),
+                            Some("use MeshFormat::Msh or MeshFormat::Su2"),
+                        ));
+                        continue;
+                    }
+                    match vortex_rans::RansSolver2D::load_mesh_from_case(case, Some(base_dir)) {
+                        Err(e) => {
+                            errors.push(issue(
+                                "invalid_mesh",
+                                e,
+                                Some(&format!("{field}.kind.path")),
+                                Some("check the mesh path and ensure all boundary edges belong to named physical groups"),
+                            ));
+                        }
+                        Ok(mut mesh) => {
+                            if let Err(e) =
+                                vortex_rans::RansSolver2D::config_from_case(case, 100, 1e-3)
+                            {
+                                errors.push(issue(
+                                    "invalid_rans_config",
+                                    e,
+                                    Some("case.rans"),
+                                    Some("check turbulence_model, convection_scheme, rho, and mu"),
+                                ));
+                            }
+                            if let Err(e) =
+                                vortex_rans::RansSolver2D::bind_bcs(&mut mesh, &case.boundaries)
+                            {
+                                errors.push(issue(
+                                    "unmapped_patch",
+                                    e,
+                                    Some("case.boundaries"),
+                                    Some("map every mesh physical group to a unique BoundaryCondition"),
+                                ));
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if !is_3d_solver {
                     errors.push(issue(
                         "unsupported_geometry_kind",
@@ -1077,12 +1161,24 @@ pub fn validate_input(input: &Input) -> ValidationReport {
             Some("set a non-empty id"),
         ));
     }
-    if input.analysis != "lbm" && input.analysis != "thermal" && input.analysis != "fsi_export" {
+    if input.analysis != "lbm"
+        && input.analysis != "thermal"
+        && input.analysis != "rans"
+        && input.analysis != "fsi_export"
+    {
         errors.push(issue(
             "unsupported_analysis",
             format!("unsupported analysis '{}'", input.analysis),
             Some("analysis"),
-            Some("use \"lbm\", \"thermal\" or \"fsi_export\""),
+            Some("use \"lbm\", \"thermal\", \"rans\" or \"fsi_export\""),
+        ));
+    }
+    if input.analysis == "rans" && case.dimension == Dimension::D3 {
+        errors.push(issue(
+            "invalid_rans_config",
+            "analysis \"rans\" currently supports 2D cases only",
+            Some("case.dimension"),
+            Some("set dimension to D2 for 2D body-fitted RANS"),
         ));
     }
     if input.analysis == "fsi_export" {
@@ -1103,7 +1199,7 @@ pub fn validate_input(input: &Input) -> ValidationReport {
     }
     if !matches!(
         case.backend,
-        SolverBackend::GpuLbm | SolverBackend::CompressibleFvm
+        SolverBackend::GpuLbm | SolverBackend::CompressibleFvm | SolverBackend::RansFvm
     ) {
         warnings.push(issue(
             "backend_mapped_to_lbm",
@@ -1274,7 +1370,9 @@ pub fn inspect_input(input: &Input, steps: u32) -> InspectReport {
         boundary_kinds,
         thermal: case.thermal.is_some(),
         trt: case.trt,
-        analysis: if input.analysis == "thermal" {
+        analysis: if input.analysis == "rans" || case.backend == SolverBackend::RansFvm {
+            "rans".to_string()
+        } else if input.analysis == "thermal" {
             "thermal".to_string()
         } else if case.backend == SolverBackend::CompressibleFvm {
             "compressible".to_string()
@@ -1308,8 +1406,61 @@ pub fn resolved_job(
         objective: input.objective.clone(),
         deliverables: input.deliverables.clone(),
         checks: input.checks.clone(),
+        acceptance_criteria: input.acceptance_criteria.clone(),
         allow_outside_envelope: input.allow_outside_envelope,
     }
+}
+
+/// Emit `assumptions` and `confirmations_needed` for `check` and `plan` (sim-contract-v2).
+pub fn collect_assumptions_and_confirmations(
+    input: &Input,
+) -> (Vec<AssumptionRecord>, Vec<ConfirmationNeeded>) {
+    let mut assumptions = Vec::new();
+    let mut confirmations = Vec::new();
+    let case = &input.case;
+    let is_rans = input.analysis == "rans" || case.backend == SolverBackend::RansFvm;
+
+    if is_rans {
+        let rp = case.rans.clone().unwrap_or_default();
+        if case.rans.is_none() {
+            assumptions.push(AssumptionRecord {
+                id: "rans_model".to_string(),
+                field: "case.rans".to_string(),
+                value: serde_json::json!(rp.turbulence_model),
+                basis: "default".to_string(),
+            });
+            confirmations.push(ConfirmationNeeded {
+                id: "turbulence_model".to_string(),
+                severity: "warning".to_string(),
+                question: "Confirm turbulence model?".to_string(),
+                options: vec![
+                    "k_omega_sst".to_string(),
+                    "spalart_allmaras".to_string(),
+                    "laminar".to_string(),
+                ],
+                default_if_unanswered: "k_omega_sst".to_string(),
+            });
+        } else {
+            assumptions.push(AssumptionRecord {
+                id: "rans_model".to_string(),
+                field: "case.rans.turbulence_model".to_string(),
+                value: serde_json::json!(rp.turbulence_model),
+                basis: "declared".to_string(),
+            });
+        }
+        if rp.mu.is_none() {
+            let l_ref = case.ref_length.unwrap_or(1.0);
+            let mu_eff = rp.rho * case.fluid.u_inflow * l_ref / case.fluid.reynolds.max(1.0);
+            assumptions.push(AssumptionRecord {
+                id: "mu".to_string(),
+                field: "case.rans.mu".to_string(),
+                value: serde_json::json!(mu_eff),
+                basis: "from Re".to_string(),
+            });
+        }
+    }
+
+    (assumptions, confirmations)
 }
 
 /// Batch manifest: a list of job files and optional shared budget overrides.

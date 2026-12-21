@@ -9,8 +9,9 @@ use sha2::{Digest, Sha256};
 use vortex_ir::{BoundaryKind, CaseDocument, CheckOverrides};
 
 use crate::contract::{
-    atomic_write, CheckPolicy, CheckResult, CliError, Conventions, DeliverableStatus, Diagnostic,
-    EnvelopeReport, Evidence, HistoryRow, PlotArtifact, SuggestedAction, VerificationReport,
+    atomic_write, AcceptanceCriterion, AcceptanceEvaluation, CheckPolicy, CheckResult, CliError,
+    Conventions, DeliverableStatus, Diagnostic, EnvelopeReport, Evidence, HistoryRow, PlotArtifact,
+    SuggestedAction, VerificationReport,
 };
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -61,6 +62,25 @@ pub fn resolve_envelope(analysis: &str, case: &CaseDocument) -> EnvelopeReport {
         };
     }
     let mach = case.fluid.mach;
+    if analysis == "rans" || case.backend == vortex_ir::SolverBackend::RansFvm {
+        let supported = mach <= 0.3;
+        return EnvelopeReport {
+            analysis: "rans".to_string(),
+            status: if supported {
+                "supported".to_string()
+            } else {
+                "outside_validated_envelope".to_string()
+            },
+            limits: "incompressible RANS: Mach <= 0.3".to_string(),
+            reason: if supported {
+                format!("Mach {mach:.2} inside incompressible RANS envelope")
+            } else {
+                format!("Mach {mach:.2} above the incompressible RANS limit 0.3")
+            },
+            override_allowed: true,
+            override_used: false,
+        };
+    }
     if case.backend == vortex_ir::SolverBackend::CompressibleFvm {
         let supported = (0.5..=5.0).contains(&mach);
         EnvelopeReport {
@@ -769,6 +789,27 @@ pub fn write_history_plots(history: &[HistoryRow], target_dir: &Path) -> Vec<Plo
             error: Some(e.to_string()),
         }),
     }
+    let residual_png = crate::png_plot::render_line_plot_png(
+        &[("residual", residual_pts_for_png(history), [27, 73, 101])],
+        true,
+    );
+    match fs::create_dir_all(&plot_dir).and_then(|_| {
+        atomic_write(&plot_dir.join("residual_history.png"), &residual_png)
+            .map_err(|e| std::io::Error::other(e.message().to_string()))
+    }) {
+        Ok(()) => out.push(PlotArtifact {
+            name: "residual_history_png".to_string(),
+            path: "plots/residual_history.png".to_string(),
+            status: "ok".to_string(),
+            error: None,
+        }),
+        Err(e) => out.push(PlotArtifact {
+            name: "residual_history_png".to_string(),
+            path: "plots/residual_history.png".to_string(),
+            status: "failed".to_string(),
+            error: Some(e.to_string()),
+        }),
+    }
     let has_forces = history
         .iter()
         .any(|r| r.cd.abs() > 1e-12 || r.cl.abs() > 1e-12);
@@ -806,8 +847,163 @@ pub fn write_history_plots(history: &[HistoryRow], target_dir: &Path) -> Vec<Plo
                 error: Some(e.to_string()),
             }),
         }
+        let cd_png: Vec<(f64, f64)> = history
+            .iter()
+            .map(|r| (r.step as f64, r.cd as f64))
+            .collect();
+        let cl_png: Vec<(f64, f64)> = history
+            .iter()
+            .map(|r| (r.step as f64, r.cl as f64))
+            .collect();
+        let force_png = crate::png_plot::render_line_plot_png(
+            &[("Cd", cd_png, [184, 58, 45]), ("Cl", cl_png, [27, 73, 101])],
+            false,
+        );
+        if fs::create_dir_all(&plot_dir)
+            .and_then(|_| {
+                atomic_write(&plot_dir.join("force_history.png"), &force_png)
+                    .map_err(|e| std::io::Error::other(e.message().to_string()))
+            })
+            .is_ok()
+        {
+            out.push(PlotArtifact {
+                name: "force_history_png".to_string(),
+                path: "plots/force_history.png".to_string(),
+                status: "ok".to_string(),
+                error: None,
+            });
+        }
     }
     out
+}
+
+fn residual_pts_for_png(history: &[HistoryRow]) -> Vec<(f64, f64)> {
+    history
+        .iter()
+        .map(|r| (r.step as f64, r.residual as f64))
+        .collect()
+}
+
+pub fn write_wall_profile_plot_png(
+    samples: &[vortex_rans::WallSample],
+    target_dir: &Path,
+) -> Option<PlotArtifact> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut cf_pts: Vec<(f64, f64)> = samples.iter().map(|s| (s.x, s.cf)).collect();
+    cf_pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let png = crate::png_plot::render_line_plot_png(&[("Cf", cf_pts, [27, 73, 101])], false);
+    let plot_dir = target_dir.join("plots");
+    if fs::create_dir_all(&plot_dir).is_err() {
+        return None;
+    }
+    if atomic_write(&plot_dir.join("wall_profile.png"), &png).is_ok() {
+        Some(PlotArtifact {
+            name: "wall_profile_png".to_string(),
+            path: "plots/wall_profile.png".to_string(),
+            status: "ok".to_string(),
+            error: None,
+        })
+    } else {
+        None
+    }
+}
+
+pub fn evaluate_acceptance_criteria(
+    criteria: &[AcceptanceCriterion],
+    metrics: &std::collections::HashMap<String, f64>,
+) -> Vec<AcceptanceEvaluation> {
+    criteria
+        .iter()
+        .map(|c| {
+            let Some(&actual) = metrics.get(&c.metric) else {
+                return AcceptanceEvaluation {
+                    metric: c.metric.clone(),
+                    op: c.op.clone(),
+                    status: "unknown".to_string(),
+                    actual: None,
+                    margin: None,
+                    detail: format!("metric '{}' not produced by this run", c.metric),
+                };
+            };
+            if !actual.is_finite() {
+                return AcceptanceEvaluation {
+                    metric: c.metric.clone(),
+                    op: c.op.clone(),
+                    status: "fail".to_string(),
+                    actual: None,
+                    margin: None,
+                    detail: format!("metric '{}' is non-finite", c.metric),
+                };
+            }
+            match c.op.as_str() {
+                "le" => {
+                    let lim = c.max.or(c.target).unwrap_or(0.0);
+                    let margin = lim - actual;
+                    let pass = actual <= lim;
+                    AcceptanceEvaluation {
+                        metric: c.metric.clone(),
+                        op: c.op.clone(),
+                        status: if pass { "pass" } else { "fail" }.to_string(),
+                        actual: Some(actual),
+                        margin: Some(margin),
+                        detail: format!("actual {actual:.6e} <= {lim:.6e}"),
+                    }
+                }
+                "ge" => {
+                    let lim = c.min.or(c.target).unwrap_or(0.0);
+                    let margin = actual - lim;
+                    let pass = actual >= lim;
+                    AcceptanceEvaluation {
+                        metric: c.metric.clone(),
+                        op: c.op.clone(),
+                        status: if pass { "pass" } else { "fail" }.to_string(),
+                        actual: Some(actual),
+                        margin: Some(margin),
+                        detail: format!("actual {actual:.6e} >= {lim:.6e}"),
+                    }
+                }
+                "between" => {
+                    let lo = c.min.unwrap_or(f64::NEG_INFINITY);
+                    let hi = c.max.unwrap_or(f64::INFINITY);
+                    let margin = (actual - lo).min(hi - actual);
+                    let pass = actual >= lo && actual <= hi;
+                    AcceptanceEvaluation {
+                        metric: c.metric.clone(),
+                        op: c.op.clone(),
+                        status: if pass { "pass" } else { "fail" }.to_string(),
+                        actual: Some(actual),
+                        margin: Some(margin),
+                        detail: format!("actual {actual:.6e} in [{lo:.6e}, {hi:.6e}]"),
+                    }
+                }
+                "approx" => {
+                    let target = c.target.unwrap_or(0.0);
+                    let tol = c.max.unwrap_or(0.1 * target.abs().max(1e-6));
+                    let diff = (actual - target).abs();
+                    let margin = tol - diff;
+                    let pass = diff <= tol;
+                    AcceptanceEvaluation {
+                        metric: c.metric.clone(),
+                        op: c.op.clone(),
+                        status: if pass { "pass" } else { "fail" }.to_string(),
+                        actual: Some(actual),
+                        margin: Some(margin),
+                        detail: format!("|actual {actual:.6e} - target {target:.6e}| <= {tol:.6e}"),
+                    }
+                }
+                other => AcceptanceEvaluation {
+                    metric: c.metric.clone(),
+                    op: other.to_string(),
+                    status: "unknown".to_string(),
+                    actual: Some(actual),
+                    margin: None,
+                    detail: format!("unsupported acceptance operator '{other}'"),
+                },
+            }
+        })
+        .collect()
 }
 
 /// Serializable launch spec hashed for the approval gate.

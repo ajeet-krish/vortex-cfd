@@ -54,7 +54,7 @@ fn capabilities_is_compact_and_lists_exit_codes() {
         .map(|k| k.parse::<i64>().unwrap())
         .collect();
     codes.sort();
-    assert_eq!(codes, vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(codes, vec![0, 1, 2, 3, 4, 5, 8]);
 }
 
 #[test]

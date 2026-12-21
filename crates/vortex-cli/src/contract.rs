@@ -28,6 +28,8 @@ pub const EXIT_DIVERGED: i32 = 3;
 pub const EXIT_RESOURCE: i32 = 4;
 /// Cancelled by signal or timeout.
 pub const EXIT_CANCELLED: i32 = 5;
+/// Fail-closed mandatory verification or acceptance check failure.
+pub const EXIT_VERIFICATION_FAILED: i32 = 8;
 
 /// Maximum stdout size for control commands (`capabilities`, `inspect`,
 /// `validate`, `plan`, `result --summary`) in compact JSON mode.
@@ -360,6 +362,48 @@ pub struct Provenance {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssumptionRecord {
+    pub id: String,
+    pub field: String,
+    pub value: serde_json::Value,
+    pub basis: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfirmationNeeded {
+    pub id: String,
+    pub severity: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub default_if_unanswered: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptanceCriterion {
+    pub metric: String,
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcceptanceEvaluation {
+    pub metric: String,
+    pub op: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<f64>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlotArtifact {
     pub name: String,
     pub path: String,
@@ -413,6 +457,10 @@ pub struct ResultDocument {
     pub objective: Option<String>,
     #[serde(default)]
     pub envelope: EnvelopeReport,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_results: Vec<AcceptanceEvaluation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rans_diagnostics: Option<serde_json::Value>,
 }
 
 fn result_schema_version() -> String {

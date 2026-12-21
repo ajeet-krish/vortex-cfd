@@ -21,6 +21,34 @@
       "reference": 1.09,
       "tolerance": 0.35,
       "note": "3D STL sphere drag at Re=100"
+    },
+    {
+      "case_id": "rans_flat_plate_sa",
+      "metric": "cd",
+      "reference": 0.0045,
+      "tolerance": 0.50,
+      "note": "2D turbulent flat plate SA at Re_L=1e6 (NASA TMR / Schoenherr reference)"
+    },
+    {
+      "case_id": "rans_flat_plate_sst",
+      "metric": "cd",
+      "reference": 0.0045,
+      "tolerance": 0.50,
+      "note": "2D turbulent flat plate k-omega SST at Re_L=1e6 (NASA TMR reference)"
+    },
+    {
+      "case_id": "rans_naca0012_2dn00",
+      "metric": "cd",
+      "reference": 0.0085,
+      "tolerance": 0.80,
+      "note": "NASA TMR 2DN00 NACA 0012 airfoil at Re=6e6, alpha=0 deg"
+    },
+    {
+      "case_id": "rans_bfs_2dbfs",
+      "metric": "reattachment_x_over_h",
+      "reference": 6.2,
+      "tolerance": 0.45,
+      "note": "ERCOFTAC Case 031 / NASA 2DBFS backward-facing step reattachment x_r/H"
     }
   ]
 }
