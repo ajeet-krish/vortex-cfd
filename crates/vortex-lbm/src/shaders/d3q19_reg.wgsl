@@ -341,7 +341,36 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     var tau_eff = params.tau;
-    if params.use_les != 0u {
+    if params.use_les == 2u {
+        let xm = select(0u, solid[idx - 1u], x > 0u);
+        let xp = select(0u, solid[idx + 1u], x + 1u < params.nx);
+        let ym = select(0u, solid[idx - params.nx], y > 0u);
+        let yp = select(0u, solid[idx + params.nx], y + 1u < params.ny);
+        let zm = select(0u, solid[idx - params.nx * params.ny], z > 0u);
+        let zp = select(0u, solid[idx + params.nx * params.ny], z + 1u < params.nz);
+        let near_wall = (xm + xp + ym + yp + zm + zp) > 0u;
+        if near_wall {
+            let nu_0 = max(params.tau - 0.5, 1e-5) / 3.0;
+            let u_mag = sqrt(ux * ux + uy * uy + uz * uz);
+            let y_w = 0.5;
+            let u_tau = sqrt(0.0025 * u_mag * u_mag + nu_0 * u_mag / y_w);
+            let y_plus = u_tau * y_w / nu_0;
+            let damp = 1.0 - exp(-y_plus / 26.0);
+            let nu_t = 0.41 * u_tau * y_w * damp * damp;
+            tau_eff = params.tau + 3.0 * nu_t;
+        } else {
+            let pi_norm = sqrt(
+                pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz)
+            );
+            let cs_wm = 0.10;
+            tau_eff = 0.5 * (
+                params.tau + sqrt(
+                    params.tau * params.tau
+                        + 18.0 * 1.41421356 * cs_wm * cs_wm * pi_norm / max(r, 1e-6)
+                )
+            );
+        }
+    } else if params.use_les != 0u {
         let pi_norm = sqrt(
             pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz)
         );

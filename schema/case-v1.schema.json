@@ -53,6 +53,7 @@
     "omega_max": {"type": ["number", "null"], "description": "Optional upper bound on collision relaxation rate omega."},
     "trt": {"type": "boolean", "default": false, "description": "3D LBM only; implemented by the GPU solver."},
     "disable_les": {"type": "boolean", "default": false},
+    "les_model": {"type": ["string", "null"], "enum": ["smagorinsky", "wmles", "wale", null]},
     "quarter_symmetry": {"type": "boolean", "default": false, "description": "3D LBM only; mirror symmetry on low y and z boundaries."},
     "thermal": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/thermal_params"}]},
     "rans": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/rans_params"}]},

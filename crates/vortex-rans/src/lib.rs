@@ -10,8 +10,8 @@ pub use mesh::{
     UnstructuredMesh2D,
 };
 pub use simple::{
-    run_simple, ConvectionScheme, RansConfig, RansDiagnostics, RansHistoryRow, RansResult,
-    WallSample,
+    run_simple, run_simple_with_checkpoint, ConvectionScheme, RansCheckpoint, RansConfig,
+    RansDiagnostics, RansHistoryRow, RansResult, WallSample,
 };
 pub use turbulence::TurbulenceModel;
 
@@ -115,9 +115,40 @@ impl RansSolver2D {
         residual_tol: f64,
         cancel_check: Option<&dyn Fn() -> bool>,
     ) -> Result<RansResult, String> {
+        Self::solve_with_checkpoint(
+            mesh,
+            case,
+            max_iter,
+            residual_tol,
+            cancel_check,
+            None,
+            None,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_with_checkpoint(
+        mesh: &mut UnstructuredMesh2D,
+        case: &CaseDocument,
+        max_iter: usize,
+        residual_tol: f64,
+        cancel_check: Option<&dyn Fn() -> bool>,
+        initial_checkpoint: Option<&RansCheckpoint>,
+        on_checkpoint: Option<&mut dyn FnMut(&RansCheckpoint)>,
+        checkpoint_interval: usize,
+    ) -> Result<RansResult, String> {
         let cfg = Self::config_from_case(case, max_iter, residual_tol)?;
         let bcs = Self::bind_bcs(mesh, &case.boundaries)?;
-        run_simple(mesh, &bcs, &cfg, cancel_check)
+        run_simple_with_checkpoint(
+            mesh,
+            &bcs,
+            &cfg,
+            cancel_check,
+            initial_checkpoint,
+            on_checkpoint,
+            checkpoint_interval,
+        )
     }
 }
 
@@ -192,6 +223,7 @@ mod tests {
             omega_max: None,
             trt: false,
             disable_les: false,
+            les_model: None,
             quarter_symmetry: false,
             thermal: None,
             rans: Some(RansParams {

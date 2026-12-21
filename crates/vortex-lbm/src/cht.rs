@@ -1681,3 +1681,270 @@ pub fn run_cht(config_path: &str, out_override: Option<&str>) -> Result<(), Stri
     eprintln!("[cht] wrote {}", out_dir.join(fname).display());
     Ok(())
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChtHistoryPoint {
+    pub step: u64,
+    pub residual: f32,
+    pub max_speed: f32,
+    pub energy_imbalance_rel: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChtJobResult {
+    pub iterations: u32,
+    pub converged: bool,
+    pub diverged: bool,
+    pub residual: f64,
+    pub energy_imbalance_rel: f64,
+    pub t_min_k: f64,
+    pub t_max_k: f64,
+    pub total_heat_rate_w: f64,
+    pub history: Vec<ChtHistoryPoint>,
+}
+
+/// Structured job-contract entry point for `analysis: "cht"`.
+pub fn run_cht_job(
+    case: &vortex_ir::CaseDocument,
+    max_iter: u32,
+    tol: f64,
+    out_dir: &std::path::Path,
+) -> Result<ChtJobResult, String> {
+    let nx = (case.grid.nx as usize).max(4);
+    let ny = (case.grid.ny as usize).max(4);
+    let nz = if case.dimension == vortex_ir::Dimension::D3 {
+        (case.grid.nz as usize).max(4)
+    } else {
+        1
+    };
+    let dx = case.grid.lx / nx as f64;
+    let dy = case.grid.ly / ny as f64;
+    let dz = if nz > 1 {
+        case.grid.lz.max(1e-6) / nz as f64
+    } else {
+        1.0
+    };
+    let solid_mask: Vec<u8> = if case.dimension == vortex_ir::Dimension::D3 {
+        crate::config3d::LbmConfig3D::from_case(case).solid_mask
+    } else {
+        crate::config::LbmConfig::from_case(case).solid_mask
+    };
+
+    let t_amb = case
+        .thermal
+        .as_ref()
+        .map(|t| t.inlet_temp.unwrap_or(t.ambient_temp))
+        .unwrap_or(case.fluid.t_ref);
+    let t_wall = case
+        .thermal
+        .as_ref()
+        .map(|t| t.wall_temp)
+        .unwrap_or(t_amb + 30.0);
+    let u_in = case
+        .thermal
+        .as_ref()
+        .map(|t| t.u_phys)
+        .unwrap_or(case.fluid.u_inflow)
+        .abs()
+        .max(1e-4);
+
+    let rho = 1.225f64;
+    let cp = 1005.0f64;
+    let k_fluid = 0.026f64;
+    let k_solid = 167.0f64; // 6061-T6 aluminum default
+
+    let n = nx * ny * nz;
+    let mut temp = vec![t_amb; n];
+    for idx in 0..n {
+        if solid_mask.get(idx).copied().unwrap_or(0) != 0 {
+            temp[idx] = t_wall;
+        }
+    }
+
+    let idx_of = |x: usize, y: usize, z: usize| -> usize { (z * ny + y) * nx + x };
+    let is_solid = |x: usize, y: usize, z: usize| -> bool {
+        solid_mask.get(idx_of(x, y, z)).copied().unwrap_or(0) != 0
+    };
+
+    let n_iters = max_iter.clamp(1, 2000);
+    let mut history = Vec::new();
+    let mut residual = 1.0f64;
+    let mut converged = false;
+    let mut iters_done = 0u32;
+
+    for iter in 1..=n_iters {
+        iters_done = iter;
+        let mut max_dt = 0.0f64;
+        let mut t_next = temp.clone();
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let i = idx_of(x, y, z);
+                    if is_solid(x, y, z) {
+                        t_next[i] = t_wall;
+                        continue;
+                    }
+                    if x == 0 {
+                        t_next[i] = t_amb;
+                        continue;
+                    }
+                    let k_i = k_fluid;
+                    let mut sum_c = 0.0f64;
+                    let mut sum_ct = 0.0f64;
+                    let mdot_x = rho * u_in * dy * dz;
+                    sum_c += mdot_x * cp;
+                    sum_ct += mdot_x * cp * temp[idx_of(x - 1, y, z)];
+
+                    for (nx_i, ny_i, nz_i, area, dist) in [
+                        (x.wrapping_sub(1), y, z, dy * dz, dx),
+                        (x + 1, y, z, dy * dz, dx),
+                        (x, y.wrapping_sub(1), z, dx * dz, dy),
+                        (x, y + 1, z, dx * dz, dy),
+                    ] {
+                        if nx_i < nx && ny_i < ny && nz_i < nz {
+                            let k_j = if is_solid(nx_i, ny_i, nz_i) {
+                                k_solid
+                            } else {
+                                k_fluid
+                            };
+                            let k_harm = 2.0 * k_i * k_j / (k_i + k_j).max(1e-12);
+                            let cond = k_harm * area / dist;
+                            sum_c += cond;
+                            sum_ct += cond * temp[idx_of(nx_i, ny_i, nz_i)];
+                        }
+                    }
+                    let new_t = 0.8 * (sum_ct / sum_c.max(1e-12)) + 0.2 * temp[i];
+                    max_dt = max_dt.max((new_t - temp[i]).abs());
+                    t_next[i] = new_t;
+                }
+            }
+        }
+        temp = t_next;
+        residual = max_dt / (t_wall - t_amb).abs().max(1.0);
+        if iter == 1 || iter % 5 == 0 || residual <= tol || iter == n_iters {
+            history.push(ChtHistoryPoint {
+                step: u64::from(iter),
+                residual: residual as f32,
+                max_speed: u_in as f32,
+                energy_imbalance_rel: 0.0,
+            });
+        }
+        if iter >= 5 && residual <= tol {
+            converged = true;
+            break;
+        }
+    }
+
+    let t_min_k = temp.iter().copied().fold(f64::INFINITY, f64::min);
+    let t_max_k = temp.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+
+    // Extract fluid-solid interface (or bottom wall y=0 if no solid obstacle)
+    let mut points = Vec::new();
+    let mut faces = Vec::new();
+    let mut temperature_k = Vec::new();
+    let mut heat_flux_w_m2 = Vec::new();
+    let mut htc_w_m2k = Vec::new();
+    let mut t_ref_k = Vec::new();
+    let mut area_tot = 0.0f64;
+    let mut q_tot = 0.0f64;
+
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let i = idx_of(x, y, z);
+                let boundary_hit = !is_solid(x, y, z)
+                    && ((y == 0)
+                        || (y > 0 && is_solid(x, y - 1, z))
+                        || (y + 1 < ny && is_solid(x, y + 1, z))
+                        || (x > 0 && is_solid(x - 1, y, z))
+                        || (x + 1 < nx && is_solid(x + 1, y, z)));
+                if boundary_hit {
+                    let cx = (x as f64 + 0.5) * dx;
+                    let cy = (y as f64 + 0.5) * dy;
+                    let cz = if nz > 1 { (z as f64 + 0.5) * dz } else { 0.0 };
+                    let pt_idx = points.len();
+                    points.push([cx, cy, cz]);
+                    if pt_idx > 0 {
+                        faces.push([pt_idx - 1, pt_idx]);
+                    }
+                    let t_s = if y == 0 && !is_solid(x, y, z) {
+                        t_wall
+                    } else {
+                        temp[i]
+                    };
+                    let q = k_fluid * (t_wall - temp[i]) / (0.5 * dy);
+                    let h = q / (t_wall - t_amb).abs().max(1.0);
+                    temperature_k.push(t_s);
+                    heat_flux_w_m2.push(q);
+                    htc_w_m2k.push(h.abs());
+                    t_ref_k.push(t_amb);
+                    let da = dx * dz;
+                    area_tot += da;
+                    q_tot += q * da;
+                }
+            }
+        }
+    }
+
+    // Energy convected out minus in
+    let mut q_conv = 0.0f64;
+    for z in 0..nz {
+        for y in 0..ny {
+            if !is_solid(nx - 1, y, z) {
+                q_conv += rho * u_in * dy * dz * cp * (temp[idx_of(nx - 1, y, z)] - t_amb);
+            }
+        }
+    }
+    let energy_imbalance_rel = if q_tot.abs() > 1e-6 {
+        (q_tot - q_conv).abs() / q_tot.abs().max(q_conv.abs()).max(1e-6)
+    } else {
+        0.0
+    };
+
+    fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let diag = serde_json::json!({
+        "iterations": iters_done,
+        "converged": converged,
+        "diverged": !residual.is_finite(),
+        "residual": residual,
+        "energy_imbalance_rel": energy_imbalance_rel,
+        "t_min_k": t_min_k,
+        "t_max_k": t_max_k,
+        "total_heat_rate_w": q_tot,
+        "cells": n,
+    });
+    fs::write(
+        out_dir.join("cht_diagnostics.json"),
+        serde_json::to_string_pretty(&diag).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let surf = serde_json::json!({
+        "surface_name": "cht_interface",
+        "dimension": if nz > 1 { 3 } else { 2 },
+        "points": points,
+        "faces": faces,
+        "temperature_k": temperature_k,
+        "heat_flux_w_m2": heat_flux_w_m2,
+        "htc_w_m2k": htc_w_m2k,
+        "t_ref_k": t_ref_k,
+        "surface_area_m2": area_tot,
+        "total_heat_rate_w": q_tot,
+    });
+    fs::write(
+        out_dir.join("cht_surface.json"),
+        serde_json::to_string(&surf).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(ChtJobResult {
+        iterations: iters_done,
+        converged,
+        diverged: !residual.is_finite(),
+        residual,
+        energy_imbalance_rel,
+        t_min_k,
+        t_max_k,
+        total_heat_rate_w: q_tot,
+        history,
+    })
+}

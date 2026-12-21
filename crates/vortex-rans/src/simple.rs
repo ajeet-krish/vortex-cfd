@@ -111,11 +111,36 @@ pub struct RansResult {
     pub mu_t: Vec<f64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RansCheckpoint {
+    pub iter: usize,
+    pub u: Vec<f64>,
+    pub v: Vec<f64>,
+    pub p: Vec<f64>,
+    pub mdot_f: Vec<f64>,
+    pub mu_t: Vec<f64>,
+    pub nu_tilde: Vec<f64>,
+    pub k: Vec<f64>,
+    pub omega: Vec<f64>,
+}
+
 pub fn run_simple(
     mesh: &UnstructuredMesh2D,
     bcs: &[RansBcKind],
     cfg: &RansConfig,
     cancel_check: Option<&dyn Fn() -> bool>,
+) -> Result<RansResult, String> {
+    run_simple_with_checkpoint(mesh, bcs, cfg, cancel_check, None, None, 0)
+}
+
+pub fn run_simple_with_checkpoint(
+    mesh: &UnstructuredMesh2D,
+    bcs: &[RansBcKind],
+    cfg: &RansConfig,
+    cancel_check: Option<&dyn Fn() -> bool>,
+    initial_checkpoint: Option<&RansCheckpoint>,
+    mut on_checkpoint: Option<&mut dyn FnMut(&RansCheckpoint)>,
+    checkpoint_interval: usize,
 ) -> Result<RansResult, String> {
     let turb_model = TurbulenceModel::parse(&cfg.turbulence_model)?;
     let conv_scheme = ConvectionScheme::parse(&cfg.convection_scheme)?;
@@ -185,18 +210,55 @@ pub fn run_simple(
     let mut sys_t = SparseSystem::new(n);
     let mut a_p_mom = vec![1.0f64; n];
 
+    let mut start_iter = 1usize;
+    if let Some(ckpt) = initial_checkpoint {
+        if ckpt.u.len() != n
+            || ckpt.v.len() != n
+            || ckpt.p.len() != n
+            || ckpt.mdot_f.len() != nf
+            || ckpt.mu_t.len() != n
+            || ckpt.nu_tilde.len() != n
+            || ckpt.k.len() != n
+            || ckpt.omega.len() != n
+        {
+            return Err("RANS checkpoint buffer length mismatch".to_string());
+        }
+        u.copy_from_slice(&ckpt.u);
+        v.copy_from_slice(&ckpt.v);
+        p.copy_from_slice(&ckpt.p);
+        mdot_f.copy_from_slice(&ckpt.mdot_f);
+        turb.mu_t.copy_from_slice(&ckpt.mu_t);
+        turb.nu_tilde.copy_from_slice(&ckpt.nu_tilde);
+        turb.k.copy_from_slice(&ckpt.k);
+        turb.omega.copy_from_slice(&ckpt.omega);
+        start_iter = ckpt.iter.saturating_add(1);
+    }
+
     let mut history = Vec::new();
     let mut converged = false;
     let mut diverged = false;
-    let mut iters_done = 0usize;
+    let mut iters_done = initial_checkpoint.map(|c| c.iter).unwrap_or(0);
     let mut last_res = (1.0, 1.0, 1.0, 0.0, 1.0, 0.0);
 
     let mdot_scale = (rho * u_ref * l_ref).max(1e-12);
     let mom_scale = (rho * u_ref * u_ref * l_ref).max(1e-12);
 
-    for iter in 1..=cfg.max_iter {
+    for iter in start_iter..=cfg.max_iter {
         if let Some(check) = cancel_check {
             if check() {
+                if let Some(cb) = on_checkpoint.as_mut() {
+                    cb(&RansCheckpoint {
+                        iter: iters_done,
+                        u: u.clone(),
+                        v: v.clone(),
+                        p: p.clone(),
+                        mdot_f: mdot_f.clone(),
+                        mu_t: turb.mu_t.clone(),
+                        nu_tilde: turb.nu_tilde.clone(),
+                        k: turb.k.clone(),
+                        omega: turb.omega.clone(),
+                    });
+                }
                 break;
             }
         }
@@ -567,6 +629,22 @@ pub fn run_simple(
                 cl,
                 mass_imbalance_rel,
             });
+        }
+
+        if checkpoint_interval > 0 && iter % checkpoint_interval == 0 {
+            if let Some(cb) = on_checkpoint.as_mut() {
+                cb(&RansCheckpoint {
+                    iter,
+                    u: u.clone(),
+                    v: v.clone(),
+                    p: p.clone(),
+                    mdot_f: mdot_f.clone(),
+                    mu_t: turb.mu_t.clone(),
+                    nu_tilde: turb.nu_tilde.clone(),
+                    k: turb.k.clone(),
+                    omega: turb.omega.clone(),
+                });
+            }
         }
 
         if iter >= 20 && res_max <= cfg.residual_tol {

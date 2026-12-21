@@ -47,6 +47,7 @@ fn rans_case(
         omega_max: None,
         trt: false,
         disable_les: false,
+        les_model: None,
         quarter_symmetry: false,
         thermal: None,
         rans: Some(RansParams {

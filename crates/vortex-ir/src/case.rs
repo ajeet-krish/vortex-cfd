@@ -272,6 +272,9 @@ pub struct CaseDocument {
     /// Disable Smagorinsky LES even when tau is below 0.55 (fixed molecular viscosity).
     #[serde(default)]
     pub disable_les: bool,
+    /// Optional LES subgrid/wall model: "smagorinsky" (default) or "wmles".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub les_model: Option<String>,
     /// Quarter-sector mirror symmetry: mirror on low y and low z, walls on high sides.
     #[serde(default)]
     pub quarter_symmetry: bool,
@@ -363,6 +366,7 @@ impl CaseDocument {
             omega_max: None,
             trt: false,
             disable_les: false,
+            les_model: None,
             quarter_symmetry: false,
             thermal: None,
             rans: None,
@@ -420,6 +424,7 @@ impl CaseDocument {
             omega_max: None,
             trt: false,
             disable_les: false,
+            les_model: None,
             quarter_symmetry: false,
             thermal: None,
             rans: None,
@@ -498,6 +503,7 @@ impl CaseDocument {
             omega_max: None,
             trt: false,
             disable_les: false,
+            les_model: None,
             quarter_symmetry: false,
             thermal: None,
             rans: None,
@@ -574,6 +580,7 @@ impl CaseDocument {
             omega_max: None,
             trt: false,
             disable_les: false,
+            les_model: None,
             quarter_symmetry: false,
             thermal: None,
             rans: None,
@@ -661,6 +668,7 @@ impl CaseDocument {
             omega_max: None,
             trt: false,
             disable_les: false,
+            les_model: None,
             quarter_symmetry: false,
             thermal: None,
             rans: None,
@@ -718,6 +726,7 @@ impl CaseDocument {
             omega_max: None,
             trt: false,
             disable_les: false,
+            les_model: None,
             quarter_symmetry: false,
             thermal: None,
             rans: None,
@@ -783,6 +792,7 @@ impl CaseDocument {
             omega_max: None,
             trt: false,
             disable_les: false,
+            les_model: None,
             quarter_symmetry: false,
             thermal: None,
             rans: None,

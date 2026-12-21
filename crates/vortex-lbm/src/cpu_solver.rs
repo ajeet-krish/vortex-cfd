@@ -7,6 +7,14 @@ use vortex_ir::{FieldSnapshot, InletProfile, SolverTelemetry};
 use crate::config::{CaseMode, LbmConfig};
 use crate::lattice::{feq, MrtParams, CX, CY, NUM_DIRS, OPPOSITE, WEIGHTS};
 
+#[derive(Debug, Clone)]
+pub struct CheckpointState2D {
+    pub step: u64,
+    pub f: Vec<f32>,
+    pub prev_speed: Vec<f32>,
+    pub diverged: bool,
+}
+
 pub struct CpuLbmSolver {
     pub config: LbmConfig,
     f: Vec<f32>,
@@ -83,6 +91,50 @@ impl CpuLbmSolver {
 
     pub fn clear_cancel(&self) {
         self.cancel.store(false, Ordering::Relaxed);
+    }
+
+    pub fn export_checkpoint(&self) -> CheckpointState2D {
+        CheckpointState2D {
+            step: self.step,
+            f: self.f.clone(),
+            prev_speed: self.prev_speed.clone(),
+            diverged: self.diverged,
+        }
+    }
+
+    pub fn restore_checkpoint(&mut self, state: &CheckpointState2D) -> Result<(), String> {
+        if state.f.len() != self.f.len() || state.prev_speed.len() != self.prev_speed.len() {
+            return Err("2D LBM checkpoint buffer length mismatch".to_string());
+        }
+        self.step = state.step;
+        self.f.copy_from_slice(&state.f);
+        self.f_next.copy_from_slice(&state.f);
+        self.prev_speed.copy_from_slice(&state.prev_speed);
+        self.diverged = state.diverged;
+        let n_cells = (self.config.nx * self.config.ny) as usize;
+        for idx in 0..n_cells {
+            if self.config.solid_mask[idx] != 0 {
+                self.u[idx] = 0.0;
+                self.v[idx] = 0.0;
+                self.rho[idx] = 1.0;
+                continue;
+            }
+            let base = idx * NUM_DIRS;
+            let mut r = 0.0f32;
+            let mut ux = 0.0f32;
+            let mut uy = 0.0f32;
+            for i in 0..NUM_DIRS {
+                let fi = self.f[base + i];
+                r += fi;
+                ux += fi * (CX[i] as f32);
+                uy += fi * (CY[i] as f32);
+            }
+            let inv_r = if r > 1e-6 { 1.0 / r } else { 1.0 };
+            self.u[idx] = ux * inv_r;
+            self.v[idx] = uy * inv_r;
+            self.rho[idx] = r;
+        }
+        Ok(())
     }
 
     pub fn cancelled(&self) -> bool {

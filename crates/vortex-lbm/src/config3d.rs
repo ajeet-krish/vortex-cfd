@@ -22,6 +22,7 @@ pub struct LbmConfig3D {
     pub u_inflow: f32,
     pub tau: f32,
     pub use_les: bool,
+    pub les_model: u32,
     pub cs_smagorinsky: f32,
     pub mode: CaseMode3D,
     pub solid_mask: Vec<u8>,
@@ -326,7 +327,21 @@ impl LbmConfig3D {
         let nu = u_inflow * char_length / re;
         let min_tau = case.min_tau.unwrap_or(0.515).clamp(0.5005, 0.9);
         let tau = (0.5 + 3.0 * nu).max(min_tau);
-        let use_les = !case.disable_les && tau < 0.55;
+        let les_model = if case.disable_les {
+            0u32
+        } else {
+            match case
+                .les_model
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("wmles") | Some("wale") => 2u32,
+                Some("smagorinsky") => 1u32,
+                _ => u32::from(tau < 0.55),
+            }
+        };
+        let use_les = les_model > 0;
         let omega_max = case
             .omega_max
             .unwrap_or(if min_tau < 0.515 { 1.995 } else { 1.98 });
@@ -344,6 +359,7 @@ impl LbmConfig3D {
             u_inflow,
             tau,
             use_les,
+            les_model,
             cs_smagorinsky: if case.internal_flow { 0.25 } else { 0.14 },
             mode,
             solid_mask,

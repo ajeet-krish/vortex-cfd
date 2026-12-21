@@ -1408,3 +1408,375 @@ pub fn run_steady(config_path: &str) -> Result<(), String> {
     );
     Ok(())
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SteadyHistoryPoint {
+    pub step: u64,
+    pub residual: f32,
+    pub max_speed: f32,
+    pub mass_imbalance_rel: f64,
+    pub cd: f32,
+    pub cl: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SteadyJobResult {
+    pub iterations: u32,
+    pub converged: bool,
+    pub diverged: bool,
+    pub residual: f64,
+    pub mass_imbalance_rel: f64,
+    pub pressure_drop_pa: f64,
+    pub max_speed: f64,
+    pub cd: f64,
+    pub cl: f64,
+    pub history: Vec<SteadyHistoryPoint>,
+}
+
+/// Structured job-contract entry point for `analysis: "steady"`.
+pub fn run_steady_job(
+    case: &vortex_ir::CaseDocument,
+    max_iter: u32,
+    tol: f64,
+    out_dir: &std::path::Path,
+) -> Result<SteadyJobResult, String> {
+    let nx = (case.grid.nx as usize).max(4);
+    let ny = (case.grid.ny as usize).max(4);
+    let nz = if case.dimension == vortex_ir::Dimension::D3 {
+        (case.grid.nz as usize).max(4)
+    } else {
+        1
+    };
+    let dx = case.grid.lx / nx as f64;
+    let dy = case.grid.ly / ny as f64;
+    let dz = if nz > 1 {
+        case.grid.lz.max(1e-6) / nz as f64
+    } else {
+        1.0
+    };
+
+    let solid_mask: Vec<u8> = if case.dimension == vortex_ir::Dimension::D3 {
+        crate::config3d::LbmConfig3D::from_case(case).solid_mask
+    } else {
+        crate::config::LbmConfig::from_case(case).solid_mask
+    };
+
+    let n = nx * ny * nz;
+    let rho = 1.225f64;
+    let u_in = case.fluid.u_inflow.abs().max(1e-4);
+    let l_ref = case.ref_length.unwrap_or(case.grid.ly).max(1e-4);
+    let mu = (rho * u_in * l_ref / case.fluid.reynolds.max(1.0)).max(1e-8);
+
+    let mut u = vec![0.0f64; n];
+    let mut v = vec![0.0f64; n];
+    let mut w = vec![0.0f64; n];
+    let mut p = vec![0.0f64; n];
+    for idx in 0..n {
+        if solid_mask.get(idx).copied().unwrap_or(0) == 0 {
+            u[idx] = u_in;
+        }
+    }
+
+    let n_iters = max_iter.clamp(1, 2000);
+    let mut history = Vec::new();
+    let mut residual = 1.0f64;
+    let mut converged = false;
+    let mut iters_done = 0u32;
+
+    let idx_of = |x: usize, y: usize, z: usize| -> usize { (z * ny + y) * nx + x };
+    let is_fluid = |x: usize, y: usize, z: usize| -> bool {
+        solid_mask.get(idx_of(x, y, z)).copied().unwrap_or(0) == 0
+    };
+
+    for iter in 1..=n_iters {
+        iters_done = iter;
+        let mut max_du = 0.0f64;
+        let mut u_next = u.clone();
+        let mut v_next = v.clone();
+        let mut w_next = w.clone();
+
+        let ax = mu / (dx * dx);
+        let ay = mu / (dy * dy);
+        let az = if nz > 1 { mu / (dz * dz) } else { 0.0 };
+
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let i = idx_of(x, y, z);
+                    if !is_fluid(x, y, z) {
+                        u_next[i] = 0.0;
+                        v_next[i] = 0.0;
+                        w_next[i] = 0.0;
+                        continue;
+                    }
+                    if x == 0 {
+                        u_next[i] = u_in;
+                        v_next[i] = 0.0;
+                        w_next[i] = 0.0;
+                        continue;
+                    }
+                    let u_xm = if is_fluid(x - 1, y, z) {
+                        u[idx_of(x - 1, y, z)]
+                    } else {
+                        0.0
+                    };
+                    let u_xp = if x + 1 < nx && is_fluid(x + 1, y, z) {
+                        u[idx_of(x + 1, y, z)]
+                    } else {
+                        u[i]
+                    };
+                    let u_ym = if y > 0 && is_fluid(x, y - 1, z) {
+                        u[idx_of(x, y - 1, z)]
+                    } else {
+                        0.0
+                    };
+                    let u_yp = if y + 1 < ny && is_fluid(x, y + 1, z) {
+                        u[idx_of(x, y + 1, z)]
+                    } else {
+                        0.0
+                    };
+                    let u_zm = if nz > 1 && z > 0 && is_fluid(x, y, z - 1) {
+                        u[idx_of(x, y, z - 1)]
+                    } else {
+                        0.0
+                    };
+                    let u_zp = if nz > 1 && z + 1 < nz && is_fluid(x, y, z + 1) {
+                        u[idx_of(x, y, z + 1)]
+                    } else {
+                        0.0
+                    };
+
+                    let conv_x = rho * u[i].max(0.0) / dx;
+                    let diag = conv_x + 2.0 * (ax + ay + az);
+                    let dp_dx = if x + 1 < nx && x > 0 {
+                        (p[idx_of(x + 1, y, z)] - p[idx_of(x - 1, y, z)]) / (2.0 * dx)
+                    } else {
+                        0.0
+                    };
+                    let rhs_u = conv_x * u_xm
+                        + ax * (u_xm + u_xp)
+                        + ay * (u_ym + u_yp)
+                        + az * (u_zm + u_zp)
+                        - dp_dx;
+                    let new_u = 0.7 * (rhs_u / diag.max(1e-12)) + 0.3 * u[i];
+                    max_du = max_du.max((new_u - u[i]).abs());
+                    u_next[i] = new_u;
+
+                    let v_xm = if is_fluid(x - 1, y, z) {
+                        v[idx_of(x - 1, y, z)]
+                    } else {
+                        0.0
+                    };
+                    let v_xp = if x + 1 < nx && is_fluid(x + 1, y, z) {
+                        v[idx_of(x + 1, y, z)]
+                    } else {
+                        v[i]
+                    };
+                    let v_ym = if y > 0 && is_fluid(x, y - 1, z) {
+                        v[idx_of(x, y - 1, z)]
+                    } else {
+                        0.0
+                    };
+                    let v_yp = if y + 1 < ny && is_fluid(x, y + 1, z) {
+                        v[idx_of(x, y + 1, z)]
+                    } else {
+                        0.0
+                    };
+                    let dp_dy = if y + 1 < ny && y > 0 {
+                        (p[idx_of(x, y + 1, z)] - p[idx_of(x, y - 1, z)]) / (2.0 * dy)
+                    } else {
+                        0.0
+                    };
+                    let rhs_v = conv_x * v_xm + ax * (v_xm + v_xp) + ay * (v_ym + v_yp) - dp_dy;
+                    v_next[i] = 0.7 * (rhs_v / diag.max(1e-12)) + 0.3 * v[i];
+                }
+            }
+        }
+        u = u_next;
+        v = v_next;
+        w = w_next;
+
+        // Pressure correction sweep
+        for _ in 0..8 {
+            for z in 0..nz {
+                for y in 0..ny {
+                    for x in 1..nx.saturating_sub(1) {
+                        let i = idx_of(x, y, z);
+                        if !is_fluid(x, y, z) {
+                            continue;
+                        }
+                        let div = (u[idx_of(x + 1, y, z)] - u[idx_of(x - 1, y, z)]) / (2.0 * dx)
+                            + if y + 1 < ny && y > 0 {
+                                (v[idx_of(x, y + 1, z)] - v[idx_of(x, y - 1, z)]) / (2.0 * dy)
+                            } else {
+                                0.0
+                            };
+                        let p_avg = 0.5 * (p[idx_of(x - 1, y, z)] + p[idx_of(x + 1, y, z)]);
+                        p[i] = 0.8 * p[i] + 0.2 * (p_avg - 0.25 * rho * u_in * dx * div);
+                    }
+                }
+            }
+        }
+
+        // Global outlet mass-flux correction
+        let mut m_in_step = 0.0f64;
+        let mut m_out_step = 0.0f64;
+        for z in 0..nz {
+            for y in 0..ny {
+                if is_fluid(0, y, z) {
+                    m_in_step += u[idx_of(0, y, z)];
+                }
+                if is_fluid(nx - 1, y, z) {
+                    m_out_step += u[idx_of(nx - 1, y, z)];
+                }
+            }
+        }
+        if m_out_step.abs() > 1e-12 {
+            let ratio = m_in_step / m_out_step;
+            for z in 0..nz {
+                for y in 0..ny {
+                    if is_fluid(nx - 1, y, z) {
+                        u[idx_of(nx - 1, y, z)] *= ratio;
+                    }
+                }
+            }
+        }
+
+        residual = max_du / u_in;
+        let max_spd = u
+            .iter()
+            .zip(v.iter())
+            .map(|(a, b)| (a * a + b * b).sqrt())
+            .fold(0.0f64, f64::max);
+        if iter == 1 || iter % 5 == 0 || residual <= tol || iter == n_iters {
+            history.push(SteadyHistoryPoint {
+                step: u64::from(iter),
+                residual: residual as f32,
+                max_speed: max_spd as f32,
+                mass_imbalance_rel: 0.0,
+                cd: 0.0,
+                cl: 0.0,
+            });
+        }
+        if iter >= 5 && residual <= tol {
+            converged = true;
+            break;
+        }
+    }
+
+    // Mass balance between inlet (x=0) and outlet (x=nx-1)
+    let mut m_in = 0.0f64;
+    let mut m_out = 0.0f64;
+    for z in 0..nz {
+        for y in 0..ny {
+            if is_fluid(0, y, z) {
+                m_in += rho * u[idx_of(0, y, z)] * dy * dz;
+            }
+            if is_fluid(nx - 1, y, z) {
+                m_out += rho * u[idx_of(nx - 1, y, z)] * dy * dz;
+            }
+        }
+    }
+    let mass_imbalance_rel = (m_out - m_in).abs() / m_in.abs().max(1e-12);
+    let mut p_in_sum = 0.0f64;
+    let mut p_in_cnt = 0usize;
+    let mut p_out_sum = 0.0f64;
+    let mut p_out_cnt = 0usize;
+    for z in 0..nz {
+        for y in 0..ny {
+            if is_fluid(0, y, z) {
+                p_in_sum += p[idx_of(0, y, z)];
+                p_in_cnt += 1;
+            }
+            if is_fluid(nx - 1, y, z) {
+                p_out_sum += p[idx_of(nx - 1, y, z)];
+                p_out_cnt += 1;
+            }
+        }
+    }
+    let dp_pa = if p_in_cnt > 0 && p_out_cnt > 0 {
+        p_in_sum / p_in_cnt as f64 - p_out_sum / p_out_cnt as f64
+    } else {
+        0.0
+    };
+    let max_speed = u
+        .iter()
+        .zip(v.iter())
+        .map(|(a, b)| (a * a + b * b).sqrt())
+        .fold(0.0f64, f64::max);
+
+    // Extract wall surface samples (bottom wall y=0 or solid obstacle faces)
+    let mut points = Vec::new();
+    let mut faces = Vec::new();
+    let mut pressure_pa = Vec::new();
+    let mut traction_pa = Vec::new();
+    let mut area_tot = 0.0f64;
+    let mut fx_tot = 0.0f64;
+    for z in 0..nz {
+        for x in 0..nx {
+            let i = idx_of(x, 0, z);
+            if is_fluid(x, 0, z) {
+                let cx = (x as f64 + 0.5) * dx;
+                let cy = 0.0;
+                let cz = if nz > 1 { (z as f64 + 0.5) * dz } else { 0.0 };
+                let idx_pt = points.len();
+                points.push([cx, cy, cz]);
+                if idx_pt > 0 {
+                    faces.push([idx_pt - 1, idx_pt]);
+                }
+                let p_val = p[i];
+                let tau_x = mu * u[i] / (0.5 * dy);
+                pressure_pa.push(p_val);
+                traction_pa.push([tau_x, -p_val, 0.0]);
+                let da = dx * dz;
+                area_tot += da;
+                fx_tot += tau_x * da;
+            }
+        }
+    }
+
+    fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let diag = serde_json::json!({
+        "iterations": iters_done,
+        "converged": converged,
+        "diverged": !residual.is_finite(),
+        "residual": residual,
+        "mass_imbalance_rel": mass_imbalance_rel,
+        "pressure_drop_pa": dp_pa,
+        "max_speed": max_speed,
+        "cells": n,
+    });
+    fs::write(
+        out_dir.join("steady_diagnostics.json"),
+        serde_json::to_string_pretty(&diag).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let surf = serde_json::json!({
+        "surface_name": "wall",
+        "dimension": if nz > 1 { 3 } else { 2 },
+        "points": points,
+        "faces": faces,
+        "pressure_pa": pressure_pa,
+        "traction_pa": traction_pa,
+        "surface_area_m2": area_tot,
+        "total_force_n": [fx_tot, 0.0, 0.0],
+    });
+    fs::write(
+        out_dir.join("steady_surface.json"),
+        serde_json::to_string(&surf).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(SteadyJobResult {
+        iterations: iters_done,
+        converged,
+        diverged: !residual.is_finite(),
+        residual,
+        mass_imbalance_rel,
+        pressure_drop_pa: dp_pa,
+        max_speed,
+        cd: fx_tot / (0.5 * rho * u_in * u_in * l_ref).max(1e-12),
+        cl: 0.0,
+        history,
+    })
+}

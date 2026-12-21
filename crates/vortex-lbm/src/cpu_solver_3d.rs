@@ -9,6 +9,14 @@ use crate::lattice3d::{
     feq3d, CX3, CY3, CZ3, NUM_DIRS_3D, OPPOSITE3, REFLECT_Y3, REFLECT_Z3, WEIGHTS3,
 };
 
+#[derive(Debug, Clone)]
+pub struct CheckpointState3D {
+    pub step: u64,
+    pub f: Vec<f32>,
+    pub prev_speed: Vec<f32>,
+    pub diverged: bool,
+}
+
 pub struct CpuLbmSolver3D {
     pub config: LbmConfig3D,
     pub step: u64,
@@ -93,6 +101,58 @@ impl CpuLbmSolver3D {
         self.cancel_flag.store(false, Ordering::Relaxed);
     }
 
+    pub fn export_checkpoint(&self) -> CheckpointState3D {
+        CheckpointState3D {
+            step: self.step,
+            f: self.f.clone(),
+            prev_speed: self.prev_speed.clone(),
+            diverged: self.diverged,
+        }
+    }
+
+    pub fn restore_checkpoint(&mut self, state: &CheckpointState3D) -> Result<(), String> {
+        if state.f.len() != self.f.len() || state.prev_speed.len() != self.prev_speed.len() {
+            return Err("3D LBM checkpoint buffer length mismatch".to_string());
+        }
+        self.step = state.step;
+        self.f.copy_from_slice(&state.f);
+        self.f_next.copy_from_slice(&state.f);
+        self.prev_speed.copy_from_slice(&state.prev_speed);
+        self.diverged = state.diverged;
+        let n_cells = (self.config.nx * self.config.ny * self.config.nz) as usize;
+        for idx in 0..n_cells {
+            if self.config.solid_mask[idx] != 0 {
+                self.u[idx] = 0.0;
+                self.v[idx] = 0.0;
+                self.w[idx] = 0.0;
+                self.rho[idx] = 1.0;
+                self.speed[idx] = 0.0;
+                continue;
+            }
+            let mut r = 0.0f32;
+            let mut ux = 0.0f32;
+            let mut uy = 0.0f32;
+            let mut uz = 0.0f32;
+            for i in 0..NUM_DIRS_3D {
+                let fi = self.f[i * n_cells + idx];
+                r += fi;
+                ux += fi * (CX3[i] as f32);
+                uy += fi * (CY3[i] as f32);
+                uz += fi * (CZ3[i] as f32);
+            }
+            let inv_r = if r > 1e-6 { 1.0 / r } else { 1.0 };
+            let vx = ux * inv_r;
+            let vy = uy * inv_r;
+            let vz = uz * inv_r;
+            self.u[idx] = vx;
+            self.v[idx] = vy;
+            self.w[idx] = vz;
+            self.rho[idx] = r;
+            self.speed[idx] = (vx * vx + vy * vy + vz * vz).sqrt();
+        }
+        Ok(())
+    }
+
     pub fn total_mass(&self) -> f64 {
         self.rho
             .iter()
@@ -149,6 +209,7 @@ impl CpuLbmSolver3D {
         let u_in = self.config.u_inflow;
         let tau = self.config.tau;
         let use_les = self.config.use_les;
+        let les_model = self.config.les_model;
         let cs = self.config.cs_smagorinsky;
         let is_cavity = self.config.mode == CaseMode3D::LidCavity;
         let free_slip_sides = self.config.free_slip_sides;
@@ -411,7 +472,36 @@ impl CpuLbmSolver3D {
                     pyz += fneq * cy * cz;
                 }
 
-                let tau_eff = if use_les {
+                let tau_eff = if les_model == 2 {
+                    let near_wall = (x > 0 && solid[idx - 1] != 0)
+                        || (x + 1 < nx && solid[idx + 1] != 0)
+                        || (y > 0 && solid[idx - nx] != 0)
+                        || (y + 1 < ny && solid[idx + nx] != 0)
+                        || (z > 0 && solid[idx - nx * ny] != 0)
+                        || (z + 1 < nz && solid[idx + nx * ny] != 0);
+                    if near_wall {
+                        let nu_0 = (tau - 0.5).max(1e-5) / 3.0;
+                        let u_mag = (ux * ux + uy * uy + uz * uz).sqrt();
+                        let y_w = 0.5f32;
+                        let u_tau = (0.0025 * u_mag * u_mag + nu_0 * u_mag / y_w).sqrt();
+                        let y_plus = u_tau * y_w / nu_0;
+                        let damp = 1.0 - (-y_plus / 26.0).exp();
+                        let nu_t = 0.41 * u_tau * y_w * damp * damp;
+                        tau + 3.0 * nu_t
+                    } else {
+                        let pi_norm = (pxx * pxx
+                            + pyy * pyy
+                            + pzz * pzz
+                            + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz))
+                            .sqrt();
+                        let cs_wm = 0.10f32;
+                        0.5 * (tau
+                            + (tau * tau
+                                + 18.0 * std::f32::consts::SQRT_2 * cs_wm * cs_wm * pi_norm
+                                    / r.max(1e-6))
+                            .sqrt())
+                    }
+                } else if use_les {
                     let pi_norm = (pxx * pxx
                         + pyy * pyy
                         + pzz * pzz

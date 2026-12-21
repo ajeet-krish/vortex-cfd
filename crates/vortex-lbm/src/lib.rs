@@ -25,8 +25,8 @@ pub use budget::{
 };
 pub use config::{CaseMode, LbmConfig};
 pub use config3d::{CaseMode3D, LbmConfig3D};
-pub use cpu_solver::CpuLbmSolver;
-pub use cpu_solver_3d::CpuLbmSolver3D;
+pub use cpu_solver::{CheckpointState2D, CpuLbmSolver};
+pub use cpu_solver_3d::{CheckpointState3D, CpuLbmSolver3D};
 pub use gpu_solver::GpuLbmSolver;
 pub use gpu_solver_3d::GpuLbmSolver3D;
 pub use lock::{GpuLock, LockError};
@@ -147,6 +147,37 @@ impl LbmEngine3D {
             s.set_progress(callback);
         }
     }
+
+    pub fn step_compute_only(&mut self, n_steps: u32) -> Option<SolverTelemetry> {
+        match self {
+            LbmEngine3D::Gpu(s) => {
+                s.step_compute_only(n_steps);
+                None
+            }
+            LbmEngine3D::Cpu { solver, .. } => Some(solver.step(n_steps)),
+        }
+    }
+
+    pub fn readback_telemetry(&mut self, extract_forces: bool) -> SolverTelemetry {
+        match self {
+            LbmEngine3D::Gpu(s) => s.readback_telemetry(extract_forces),
+            LbmEngine3D::Cpu { solver, .. } => solver.step(0),
+        }
+    }
+
+    pub fn export_checkpoint(&mut self) -> Result<CheckpointState3D, String> {
+        match self {
+            LbmEngine3D::Gpu(s) => s.export_checkpoint(),
+            LbmEngine3D::Cpu { solver, .. } => Ok(solver.export_checkpoint()),
+        }
+    }
+
+    pub fn restore_checkpoint(&mut self, state: &CheckpointState3D) -> Result<(), String> {
+        match self {
+            LbmEngine3D::Gpu(s) => s.restore_checkpoint(state),
+            LbmEngine3D::Cpu { solver, .. } => solver.restore_checkpoint(state),
+        }
+    }
 }
 
 pub enum LbmEngine {
@@ -249,6 +280,23 @@ impl LbmEngine {
     pub fn set_progress(&mut self, callback: ProgressCallback) {
         if let LbmEngine::Gpu(s) = self {
             s.set_progress(callback);
+        }
+    }
+
+    pub fn export_checkpoint(&self) -> Result<CheckpointState2D, String> {
+        match self {
+            LbmEngine::Cpu { solver, .. } => Ok(solver.export_checkpoint()),
+            LbmEngine::Gpu(_) => Err(
+                "2D GPU checkpoint export not implemented; use CPU backend for 2D checkpointing"
+                    .to_string(),
+            ),
+        }
+    }
+
+    pub fn restore_checkpoint(&mut self, state: &CheckpointState2D) -> Result<(), String> {
+        match self {
+            LbmEngine::Cpu { solver, .. } => solver.restore_checkpoint(state),
+            LbmEngine::Gpu(_) => Err("2D GPU checkpoint restore not implemented".to_string()),
         }
     }
 }
@@ -427,6 +475,30 @@ mod tests {
             let tel = gpu.step(100);
             assert_eq!(tel.step, 0, "GPU solver ignored pre-set cancel");
         }
+    }
+
+    #[test]
+    fn wmles_3d_ahmed_body_smoke_runs_with_positive_drag() {
+        let raw = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../cases/3d_ahmed_25deg.json"
+        ))
+        .expect("read 3d_ahmed_25deg.json");
+        let mut case: CaseDocument = serde_json::from_str(&raw).expect("parse 3d_ahmed_25deg.json");
+        case.grid.nx = 32;
+        case.grid.ny = 16;
+        case.grid.nz = 16;
+        let cfg = LbmConfig3D::from_case(&case);
+        assert_eq!(cfg.les_model, 2);
+        let mut engine = LbmEngine3D::from_case(&case, true);
+        let tel = engine.step(40);
+        assert!(!tel.diverged, "WMLES 3D Ahmed body diverged: {tel:?}");
+        assert!(tel.max_speed.is_finite() && tel.max_speed > 0.0);
+        assert!(
+            tel.cd > 0.0,
+            "expected positive drag on Ahmed body, got {}",
+            tel.cd
+        );
     }
 }
 pub mod thermal;

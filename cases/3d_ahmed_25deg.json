@@ -1,0 +1,63 @@
+{
+  "id": "3d_ahmed_25deg",
+  "name": "3D 25-deg Ahmed Body (WMLES)",
+  "dimension": "D3",
+  "backend": "GpuLbm",
+  "grid": {
+    "nx": 64,
+    "ny": 32,
+    "nz": 32,
+    "lx": 3.0,
+    "ly": 1.2,
+    "lz": 1.2
+  },
+  "fluid": {
+    "reynolds": 768000.0,
+    "mach": 0.08,
+    "gamma": 1.4,
+    "t_ref": 293.15,
+    "u_inflow": 0.08
+  },
+  "geometry": [
+    {
+      "id": "ahmed-main-body",
+      "name": "Ahmed Main Body",
+      "visible": true,
+      "kind": {
+        "Box3D": {
+          "min": { "x": 0.7, "y": 0.05, "z": 0.405 },
+          "max": { "x": 1.54, "y": 0.338, "z": 0.795 }
+        }
+      }
+    },
+    {
+      "id": "ahmed-slant-lower",
+      "name": "Ahmed 25-deg Slant Lower",
+      "visible": true,
+      "kind": {
+        "Box3D": {
+          "min": { "x": 1.54, "y": 0.05, "z": 0.405 },
+          "max": { "x": 1.744, "y": 0.243, "z": 0.795 }
+        }
+      }
+    }
+  ],
+  "boundaries": [
+    {
+      "id": "bc-inlet",
+      "name": "West Inlet",
+      "target_patch": "west",
+      "kind": { "VelocityInlet": { "velocity": [0.08, 0.0, 0.0] } }
+    },
+    {
+      "id": "bc-outlet",
+      "name": "East Outlet",
+      "target_patch": "east",
+      "kind": { "PressureOutlet": { "p_gauge": 0.0 } }
+    }
+  ],
+  "wall_treatment": "FreeSlip",
+  "inlet_profile": "Uniform",
+  "ref_length": 0.288,
+  "les_model": "wmles"
+}

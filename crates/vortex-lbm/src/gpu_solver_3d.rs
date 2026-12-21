@@ -49,6 +49,8 @@ pub struct GpuLbmSolver3D {
     pipeline: wgpu::ComputePipeline,
     bind_group_a_to_b: wgpu::BindGroup,
     bind_group_b_to_a: wgpu::BindGroup,
+    f_a: wgpu::Buffer,
+    f_b: wgpu::Buffer,
     macro_buffer: wgpu::Buffer,
     staging_buffer: wgpu::Buffer,
     ping: bool,
@@ -143,7 +145,7 @@ impl GpuLbmSolver3D {
             },
             u_inflow: config.u_inflow,
             tau: config.tau,
-            use_les: if config.use_les { 1 } else { 0 },
+            use_les: config.les_model,
             cs_smagorinsky: config.cs_smagorinsky,
             free_slip_sides: if config.quarter_symmetry {
                 3
@@ -168,12 +170,16 @@ impl GpuLbmSolver3D {
         let f_a = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("lbm3d-f-a"),
             contents: bytemuck::cast_slice(&init_f),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
         });
         let f_b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("lbm3d-f-b"),
             contents: bytemuck::cast_slice(&init_f),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
         });
 
         let solid_u32: Vec<u32> = config.solid_mask.iter().map(|&b| b as u32).collect();
@@ -524,6 +530,8 @@ impl GpuLbmSolver3D {
             pipeline,
             bind_group_a_to_b,
             bind_group_b_to_a,
+            f_a,
+            f_b,
             macro_buffer,
             staging_buffer,
             ping: true,
@@ -571,17 +579,10 @@ impl GpuLbmSolver3D {
         self.progress = Some(callback);
     }
 
-    pub fn step(&mut self, n_steps: u32) -> SolverTelemetry {
+    /// Execute `n_steps` batched WGSL compute passes without performing a host macro readback.
+    pub fn step_compute_only(&mut self, n_steps: u32) -> u64 {
         if self.diverged {
-            return SolverTelemetry {
-                step: self.step,
-                max_speed: 0.0,
-                residual: 0.0,
-                cd: 0.0,
-                cl: 0.0,
-                diverged: true,
-                backend: self.backend_name.clone(),
-            };
+            return self.step;
         }
 
         let wg_x = self.config.nx.div_ceil(4);
@@ -642,6 +643,22 @@ impl GpuLbmSolver3D {
             }
             self.pacing.sleep_pending(&self.budget.cancel);
         }
+        self.step
+    }
+
+    /// Read back macro buffer and compute telemetry (optionally extracting surface forces).
+    pub fn readback_telemetry(&mut self, extract_forces: bool) -> SolverTelemetry {
+        if self.diverged {
+            return SolverTelemetry {
+                step: self.step,
+                max_speed: 0.0,
+                residual: 0.0,
+                cd: 0.0,
+                cl: 0.0,
+                diverged: true,
+                backend: self.backend_name.clone(),
+            };
+        }
 
         let macro_bytes = (self.last_macro.len() * std::mem::size_of::<[f32; 4]>()) as u64;
         let mut encoder = self
@@ -690,21 +707,23 @@ impl GpuLbmSolver3D {
             0.0
         };
 
-        let (cd, cl) =
-            if self.config.mode == CaseMode3D::ExternalFlow && self.config.thermal.is_none() {
-                let snap = self.snapshot_3d();
-                let surf = crate::surface3d::extract_surface_3d(
-                    &snap,
-                    self.config.nx as f64,
-                    self.config.ny as f64,
-                    self.config.nz as f64,
-                    self.config.u_inflow,
-                    self.config.ref_area,
-                );
-                (surf.cd, surf.cl)
-            } else {
-                (0.0, 0.0)
-            };
+        let (cd, cl) = if extract_forces
+            && self.config.mode == CaseMode3D::ExternalFlow
+            && self.config.thermal.is_none()
+        {
+            let snap = self.snapshot_3d();
+            let surf = crate::surface3d::extract_surface_3d(
+                &snap,
+                self.config.nx as f64,
+                self.config.ny as f64,
+                self.config.nz as f64,
+                self.config.u_inflow,
+                self.config.ref_area,
+            );
+            (surf.cd, surf.cl)
+        } else {
+            (0.0, 0.0)
+        };
 
         SolverTelemetry {
             step: self.step,
@@ -715,6 +734,75 @@ impl GpuLbmSolver3D {
             diverged: self.diverged,
             backend: self.backend_name.clone(),
         }
+    }
+
+    pub fn step(&mut self, n_steps: u32) -> SolverTelemetry {
+        self.step_compute_only(n_steps);
+        self.readback_telemetry(true)
+    }
+
+    pub fn export_checkpoint(&mut self) -> Result<crate::cpu_solver_3d::CheckpointState3D, String> {
+        let n_cells =
+            (self.config.nx as usize) * (self.config.ny as usize) * (self.config.nz as usize);
+        let f_len = n_cells * NUM_DIRS_3D;
+        let f_bytes = (f_len * std::mem::size_of::<f32>()) as u64;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lbm3d-ckpt-staging"),
+            size: f_bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let active_buf = if self.ping { &self.f_a } else { &self.f_b };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("lbm3d-ckpt-read"),
+            });
+        encoder.copy_buffer_to_buffer(active_buf, 0, &staging, 0, f_bytes);
+        self.queue.submit(Some(encoder.finish()));
+
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        let mut f = vec![0.0f32; f_len];
+        if matches!(rx.recv(), Ok(Ok(()))) {
+            let view = slice.get_mapped_range();
+            let data: &[f32] = bytemuck::cast_slice(&view);
+            f.copy_from_slice(data);
+            drop(view);
+            staging.unmap();
+        } else {
+            return Err("failed to map GPU checkpoint staging buffer".to_string());
+        }
+        Ok(crate::cpu_solver_3d::CheckpointState3D {
+            step: self.step,
+            f,
+            prev_speed: self.prev_speed.clone(),
+            diverged: self.diverged,
+        })
+    }
+
+    pub fn restore_checkpoint(
+        &mut self,
+        state: &crate::cpu_solver_3d::CheckpointState3D,
+    ) -> Result<(), String> {
+        let n_cells =
+            (self.config.nx as usize) * (self.config.ny as usize) * (self.config.nz as usize);
+        if state.f.len() != n_cells * NUM_DIRS_3D || state.prev_speed.len() != n_cells {
+            return Err("3D GPU LBM checkpoint buffer length mismatch".to_string());
+        }
+        let bytes = bytemuck::cast_slice(&state.f);
+        self.queue.write_buffer(&self.f_a, 0, bytes);
+        self.queue.write_buffer(&self.f_b, 0, bytes);
+        self.device.poll(wgpu::Maintain::Wait);
+        self.ping = true;
+        self.step = state.step;
+        self.prev_speed.copy_from_slice(&state.prev_speed);
+        self.diverged = state.diverged;
+        Ok(())
     }
 
     pub fn read_temperature(&mut self) -> Option<Vec<f32>> {
