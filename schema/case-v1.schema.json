@@ -10,7 +10,7 @@
     "id": {"type": "string", "minLength": 1, "description": "Stable case identifier used in run ids and benchmark lookup."},
     "name": {"type": "string", "description": "Human readable case name."},
     "dimension": {"type": "string", "enum": ["D2", "D3"]},
-    "backend": {"type": "string", "enum": ["GpuLbm", "CompressibleFvm", "OpenFoam", "PinnSurrogate"]},
+    "backend": {"type": "string", "enum": ["GpuLbm", "CompressibleFvm", "RansFvm", "OpenFoam", "PinnSurrogate"]},
     "grid": {
       "type": "object",
       "additionalProperties": false,
@@ -55,6 +55,7 @@
     "disable_les": {"type": "boolean", "default": false},
     "quarter_symmetry": {"type": "boolean", "default": false, "description": "3D LBM only; mirror symmetry on low y and z boundaries."},
     "thermal": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/thermal_params"}]},
+    "rans": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/rans_params"}]},
     "objective": {"type": ["string", "null"]},
     "deliverables": {"type": "array", "items": {"type": "string"}},
     "checks": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/check_overrides"}]},
@@ -79,7 +80,7 @@
       "required": ["path", "format"],
       "properties": {
         "path": {"type": "string", "minLength": 1},
-        "format": {"type": "string", "enum": ["Stl", "Step", "Svg", "Dxf"]},
+        "format": {"type": "string", "enum": ["Stl", "Step", "Svg", "Dxf", "Msh", "Su2"]},
         "invert_mask": {"type": "boolean", "default": false},
         "scale": {"type": ["number", "null"]},
         "rotate_z_to_x": {"type": "boolean", "default": false},
@@ -156,7 +157,8 @@
         {"type": "object", "additionalProperties": false, "required": ["SlipWall"], "properties": {"SlipWall": {"const": null}}},
         {"type": "object", "additionalProperties": false, "required": ["Symmetry"], "properties": {"Symmetry": {"const": null}}},
         {"type": "object", "additionalProperties": false, "required": ["MovingWall"], "properties": {"MovingWall": {"type": "object", "additionalProperties": false, "required": ["velocity"], "properties": {"velocity": {"$ref": "#/$defs/vec3"}}}}},
-        {"type": "object", "additionalProperties": false, "required": ["HeatFlux"], "properties": {"HeatFlux": {"type": "object", "additionalProperties": false, "required": ["q_w_m2"], "properties": {"q_w_m2": {"type": "number"}}}}}
+        {"type": "object", "additionalProperties": false, "required": ["HeatFlux"], "properties": {"HeatFlux": {"type": "object", "additionalProperties": false, "required": ["q_w_m2"], "properties": {"q_w_m2": {"type": "number"}}}}},
+        {"type": "object", "additionalProperties": false, "required": ["Farfield"], "properties": {"Farfield": {"type": "object", "additionalProperties": false, "required": ["velocity", "p_gauge"], "properties": {"velocity": {"$ref": "#/$defs/vec3"}, "p_gauge": {"type": "number"}}}}}
       ]
     },
     "vec3": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
@@ -189,6 +191,24 @@
         "wall_bc": {"type": ["string", "null"], "enum": ["fixed", "adiabatic", null]},
         "flow_open_sides": {"type": ["boolean", "null"]},
         "cap_solid_radius_m": {"type": ["number", "null"]}
+      }
+    },
+    "rans_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "turbulence_model": {"type": "string", "enum": ["laminar", "spalart_allmaras", "k_omega_sst"]},
+        "convection_scheme": {"type": "string", "enum": ["upwind", "second_order"]},
+        "rho": {"type": "number", "exclusiveMinimum": 0},
+        "mu": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "alpha_u": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "alpha_p": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "alpha_turb": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "turbulence_intensity": {"type": "number", "exclusiveMinimum": 0},
+        "eddy_viscosity_ratio": {"type": "number", "exclusiveMinimum": 0},
+        "wall_function": {"type": "boolean"},
+        "reference_area": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "aoa_deg": {"type": ["number", "null"]}
       }
     },
     "check_overrides": {

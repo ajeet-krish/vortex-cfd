@@ -31,6 +31,8 @@ pub enum MeshFormat {
     Step,
     Svg,
     Dxf,
+    Msh,
+    Su2,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +97,8 @@ impl GeometryEntity {
                 MeshFormat::Step => "STEP",
                 MeshFormat::Svg => "SVG",
                 MeshFormat::Dxf => "DXF",
+                MeshFormat::Msh => "MSH",
+                MeshFormat::Su2 => "SU2",
             },
             GeometryKind::Sphere { .. } => "Sphere",
             GeometryKind::Box3D { .. } => "Box3D",

@@ -9,6 +9,7 @@ pub enum BoundaryKind {
     Symmetry,
     MovingWall { velocity: [f64; 3] },
     HeatFlux { q_w_m2: f64 },
+    Farfield { velocity: [f64; 3], p_gauge: f64 },
 }
 
 impl BoundaryKind {
@@ -21,6 +22,7 @@ impl BoundaryKind {
             BoundaryKind::Symmetry => "SYM",
             BoundaryKind::MovingWall { .. } => "MOVING",
             BoundaryKind::HeatFlux { .. } => "HEAT",
+            BoundaryKind::Farfield { .. } => "FARFIELD",
         }
     }
 }

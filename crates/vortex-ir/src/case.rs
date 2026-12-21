@@ -13,6 +13,7 @@ pub enum Dimension {
 pub enum SolverBackend {
     GpuLbm,
     CompressibleFvm,
+    RansFvm,
     OpenFoam,
     PinnSurrogate,
 }
@@ -22,6 +23,7 @@ impl SolverBackend {
         match self {
             SolverBackend::GpuLbm => "GPU-LBM",
             SolverBackend::CompressibleFvm => "Compressible-FVM",
+            SolverBackend::RansFvm => "RANS-FVM",
             SolverBackend::OpenFoam => "OpenFOAM",
             SolverBackend::PinnSurrogate => "PINN",
         }
@@ -130,6 +132,91 @@ pub struct ThermalParams {
     pub cap_solid_radius_m: Option<f64>,
 }
 
+/// Parameters for steady incompressible body-fitted RANS simulation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RansParams {
+    #[serde(default = "default_rans_turbulence_model")]
+    pub turbulence_model: String,
+    #[serde(default = "default_rans_convection_scheme")]
+    pub convection_scheme: String,
+    #[serde(default = "default_rans_rho")]
+    pub rho: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mu: Option<f64>,
+    #[serde(default = "default_rans_alpha_u")]
+    pub alpha_u: f64,
+    #[serde(default = "default_rans_alpha_p")]
+    pub alpha_p: f64,
+    #[serde(default = "default_rans_alpha_turb")]
+    pub alpha_turb: f64,
+    #[serde(default = "default_rans_turb_intensity")]
+    pub turbulence_intensity: f64,
+    #[serde(default = "default_rans_eddy_ratio")]
+    pub eddy_viscosity_ratio: f64,
+    #[serde(default = "default_true")]
+    pub wall_function: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_area: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aoa_deg: Option<f64>,
+}
+
+fn default_rans_turbulence_model() -> String {
+    "k_omega_sst".to_string()
+}
+
+fn default_rans_convection_scheme() -> String {
+    "second_order".to_string()
+}
+
+fn default_rans_rho() -> f64 {
+    1.225
+}
+
+fn default_rans_alpha_u() -> f64 {
+    0.6
+}
+
+fn default_rans_alpha_p() -> f64 {
+    0.3
+}
+
+fn default_rans_alpha_turb() -> f64 {
+    0.5
+}
+
+fn default_rans_turb_intensity() -> f64 {
+    0.01
+}
+
+fn default_rans_eddy_ratio() -> f64 {
+    3.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for RansParams {
+    fn default() -> Self {
+        Self {
+            turbulence_model: default_rans_turbulence_model(),
+            convection_scheme: default_rans_convection_scheme(),
+            rho: default_rans_rho(),
+            mu: None,
+            alpha_u: default_rans_alpha_u(),
+            alpha_p: default_rans_alpha_p(),
+            alpha_turb: default_rans_alpha_turb(),
+            turbulence_intensity: default_rans_turb_intensity(),
+            eddy_viscosity_ratio: default_rans_eddy_ratio(),
+            wall_function: true,
+            reference_area: None,
+            aoa_deg: None,
+        }
+    }
+}
+
 /// Optional per-case overrides for verification tolerance defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -191,6 +278,9 @@ pub struct CaseDocument {
     /// Optional passive-scalar temperature and Boussinesq buoyancy physics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<ThermalParams>,
+    /// Optional body-fitted steady RANS solver parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rans: Option<RansParams>,
     /// Optional plain-language objective for the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objective: Option<String>,
@@ -275,6 +365,7 @@ impl CaseDocument {
             disable_les: false,
             quarter_symmetry: false,
             thermal: None,
+            rans: None,
             objective: None,
             deliverables: Vec::new(),
             checks: None,
@@ -331,6 +422,7 @@ impl CaseDocument {
             disable_les: false,
             quarter_symmetry: false,
             thermal: None,
+            rans: None,
             objective: None,
             deliverables: Vec::new(),
             checks: None,
@@ -408,6 +500,7 @@ impl CaseDocument {
             disable_les: false,
             quarter_symmetry: false,
             thermal: None,
+            rans: None,
             objective: None,
             deliverables: Vec::new(),
             checks: None,
@@ -483,6 +576,7 @@ impl CaseDocument {
             disable_les: false,
             quarter_symmetry: false,
             thermal: None,
+            rans: None,
             objective: None,
             deliverables: Vec::new(),
             checks: None,
@@ -569,6 +663,7 @@ impl CaseDocument {
             disable_les: false,
             quarter_symmetry: false,
             thermal: None,
+            rans: None,
             objective: None,
             deliverables: Vec::new(),
             checks: None,
@@ -625,6 +720,7 @@ impl CaseDocument {
             disable_les: false,
             quarter_symmetry: false,
             thermal: None,
+            rans: None,
             objective: None,
             deliverables: Vec::new(),
             checks: None,
@@ -689,6 +785,7 @@ impl CaseDocument {
             disable_les: false,
             quarter_symmetry: false,
             thermal: None,
+            rans: None,
             objective: None,
             deliverables: Vec::new(),
             checks: None,

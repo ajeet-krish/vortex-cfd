@@ -5,6 +5,7 @@ members = [
     "crates/vortex-geom",
     "crates/vortex-lbm",
     "crates/vortex-compressible",
+    "crates/vortex-rans",
     "crates/vortex-cli",
 ]
 

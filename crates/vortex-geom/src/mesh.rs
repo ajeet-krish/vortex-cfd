@@ -41,12 +41,22 @@ impl MeshDocument {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundaryEdge {
+    pub nodes: [usize; 2],
+    pub physical_tag: i32,
+    pub patch_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RawMesh {
     pub dimension: u8,
     pub nodes: Vec<Point3>,
     pub triangles: Vec<[usize; 3]>,
+    pub quads: Vec<[usize; 4]>,
     pub tetrahedra: Vec<[usize; 4]>,
+    pub boundary_edges: Vec<BoundaryEdge>,
+    pub physical_names: HashMap<i32, String>,
 }
 
 /// Parse a Gmsh v2 ASCII `.msh` file.
@@ -72,6 +82,33 @@ pub fn parse_msh_ascii(text: &str) -> Result<RawMesh, String> {
                     );
                 }
                 saw_format = true;
+            }
+            "$PhysicalNames" => {
+                let count: usize = lines
+                    .next()
+                    .ok_or("missing $PhysicalNames count")?
+                    .trim()
+                    .parse()
+                    .map_err(|_| "invalid $PhysicalNames count".to_string())?;
+                for _ in 0..count {
+                    let row = lines.next().ok_or("truncated $PhysicalNames section")?;
+                    let mut it = row.split_whitespace();
+                    let _dim: i32 = it
+                        .next()
+                        .ok_or("missing physical dim")?
+                        .parse()
+                        .map_err(|_| "invalid physical dim".to_string())?;
+                    let tag: i32 = it
+                        .next()
+                        .ok_or("missing physical tag")?
+                        .parse()
+                        .map_err(|_| "invalid physical tag".to_string())?;
+                    let rest = it.collect::<Vec<_>>().join(" ");
+                    let name = rest.trim().trim_matches('"').to_string();
+                    if !name.is_empty() {
+                        raw.physical_names.insert(tag, name);
+                    }
+                }
             }
             "$Nodes" => {
                 let count: usize = lines
@@ -132,6 +169,11 @@ pub fn parse_msh_ascii(text: &str) -> Result<RawMesh, String> {
                     let ntags: usize = toks[2]
                         .parse()
                         .map_err(|_| "invalid element tag count".to_string())?;
+                    let physical_tag: i32 = if ntags > 0 && toks.len() > 3 {
+                        toks[3].parse().unwrap_or(0)
+                    } else {
+                        0
+                    };
                     let node_start = 3 + ntags;
                     if toks.len() <= node_start {
                         return Err("element line has no node list".to_string());
@@ -151,23 +193,24 @@ pub fn parse_msh_ascii(text: &str) -> Result<RawMesh, String> {
                     let ids = ids?;
                     match etype {
                         15 => {} // point
-                        1 => {}  // line
+                        1 if ids.len() == 2 => raw.boundary_edges.push(BoundaryEdge {
+                            nodes: [ids[0], ids[1]],
+                            physical_tag,
+                            patch_name: None,
+                        }),
                         2 if ids.len() == 3 => raw.triangles.push([ids[0], ids[1], ids[2]]),
+                        3 if ids.len() == 4 => raw.quads.push([ids[0], ids[1], ids[2], ids[3]]),
                         4 if ids.len() == 4 => {
                             raw.tetrahedra.push([ids[0], ids[1], ids[2], ids[3]])
                         }
-                        2 | 4 => {
-                            return Err(format!(
-                                "element type {etype} has {} nodes, expected {}",
-                                ids.len(),
-                                if etype == 2 { 3 } else { 4 }
-                            ));
+                        1..=4 => {
+                            return Err(format!("element type {etype} has {} nodes", ids.len()));
                         }
                         _ => {}
                     }
                 }
             }
-            "$EndMeshFormat" | "$EndNodes" | "$EndElements" => {}
+            "$EndMeshFormat" | "$EndPhysicalNames" | "$EndNodes" | "$EndElements" => {}
             other if other.starts_with('$') => {
                 let end = format!("$End{}", &other[1..]);
                 let mut closed = false;
@@ -241,14 +284,19 @@ pub fn parse_su2(text: &str) -> Result<RawMesh, String> {
                         .collect();
                     let ids = ids?;
                     match (d, etype) {
-                        (2, 5) if ids.len() == 3 => raw.triangles.push([ids[0], ids[1], ids[2]]),
-                        (3, 10) if ids.len() == 4 => raw.tetrahedra.push([ids[0], ids[1], ids[2], ids[3]]),
-                        (2, 5) | (3, 10) => {
+                        (2, 5) if ids.len() >= 3 => raw.triangles.push([ids[0], ids[1], ids[2]]),
+                        (2, 9) if ids.len() >= 4 => {
+                            raw.quads.push([ids[0], ids[1], ids[2], ids[3]])
+                        }
+                        (3, 10) if ids.len() >= 4 => {
+                            raw.tetrahedra.push([ids[0], ids[1], ids[2], ids[3]])
+                        }
+                        (2, 5) | (2, 9) | (3, 10) => {
                             return Err(format!("wrong node count for element type {etype}"))
                         }
                         (_, _) => {
                             return Err(format!(
-                                "unsupported SU2 element type {etype} for NDIME={d}; use linear triangles (5) or tetrahedra (10)"
+                                "unsupported SU2 element type {etype} for NDIME={d}; use linear triangles (5), quads (9), or tetrahedra (10)"
                             ))
                         }
                     }
@@ -293,8 +341,62 @@ pub fn parse_su2(text: &str) -> Result<RawMesh, String> {
                     i += 1;
                 }
                 saw_points = true;
+                continue;
             }
-            "NMARK" | "MARKER_TAG" | "MARKER_ELEMS" => break,
+            "NMARK" => {
+                let nmark: usize = value.parse().map_err(|_| "invalid NMARK".to_string())?;
+                i += 1;
+                for m_idx in 0..nmark {
+                    if i >= lines.len() {
+                        break;
+                    }
+                    let mut tag_parts = lines[i].splitn(2, '=');
+                    let tag_key = tag_parts.next().unwrap_or("").trim();
+                    let tag_val = tag_parts.next().unwrap_or("").trim();
+                    if tag_key != "MARKER_TAG" {
+                        return Err(format!("expected MARKER_TAG, got '{}'", lines[i]));
+                    }
+                    let patch_name = tag_val.to_string();
+                    let phys_tag = (m_idx + 1) as i32;
+                    raw.physical_names.insert(phys_tag, patch_name.clone());
+                    i += 1;
+                    if i >= lines.len() {
+                        return Err("missing MARKER_ELEMS".to_string());
+                    }
+                    let mut elem_parts = lines[i].splitn(2, '=');
+                    let elem_key = elem_parts.next().unwrap_or("").trim();
+                    let elem_val = elem_parts.next().unwrap_or("").trim();
+                    if elem_key != "MARKER_ELEMS" {
+                        return Err(format!("expected MARKER_ELEMS, got '{}'", lines[i]));
+                    }
+                    let count: usize = elem_val
+                        .parse()
+                        .map_err(|_| "invalid MARKER_ELEMS".to_string())?;
+                    i += 1;
+                    for _ in 0..count {
+                        if i >= lines.len() {
+                            return Err("truncated MARKER_ELEMS section".to_string());
+                        }
+                        let toks: Vec<&str> = lines[i].split_whitespace().collect();
+                        if toks.len() >= 3 && toks[0] == "3" {
+                            let a: usize = toks[1]
+                                .parse()
+                                .map_err(|_| "invalid marker node index".to_string())?;
+                            let b: usize = toks[2]
+                                .parse()
+                                .map_err(|_| "invalid marker node index".to_string())?;
+                            raw.boundary_edges.push(BoundaryEdge {
+                                nodes: [a, b],
+                                physical_tag: phys_tag,
+                                patch_name: Some(patch_name.clone()),
+                            });
+                        }
+                        i += 1;
+                    }
+                }
+                break;
+            }
+            "MARKER_TAG" | "MARKER_ELEMS" => break,
             _ => {}
         }
         i += 1;
@@ -315,6 +417,16 @@ pub fn parse_su2(text: &str) -> Result<RawMesh, String> {
             return Err("element references a node index out of range".to_string());
         }
     }
+    for quad in &raw.quads {
+        if quad.iter().any(|&id| id >= raw.nodes.len()) {
+            return Err("quad references a node index out of range".to_string());
+        }
+    }
+    for edge in &raw.boundary_edges {
+        if edge.nodes.iter().any(|&id| id >= raw.nodes.len()) {
+            return Err("boundary edge references a node index out of range".to_string());
+        }
+    }
     finalize_raw(raw)
 }
 
@@ -322,14 +434,24 @@ fn finalize_raw(mut raw: RawMesh) -> Result<RawMesh, String> {
     if raw.nodes.is_empty() {
         return Err("mesh has no nodes".to_string());
     }
-    if raw.triangles.is_empty() && raw.tetrahedra.is_empty() {
-        return Err("mesh has no supported linear triangle or tetrahedron elements".to_string());
+    if raw.triangles.is_empty() && raw.quads.is_empty() && raw.tetrahedra.is_empty() {
+        return Err(
+            "mesh has no supported linear triangle, quad, or tetrahedron elements".to_string(),
+        );
+    }
+    for edge in &mut raw.boundary_edges {
+        if edge.patch_name.is_none() {
+            if let Some(name) = raw.physical_names.get(&edge.physical_tag) {
+                edge.patch_name = Some(name.clone());
+            }
+        }
     }
     raw.dimension = if !raw.tetrahedra.is_empty() { 3 } else { 2 };
-    if raw.dimension == 3 && !raw.triangles.is_empty() {
-        // Boundary triangles included alongside volume elements are ignored
+    if raw.dimension == 3 && (!raw.triangles.is_empty() || !raw.quads.is_empty()) {
+        // Boundary faces included alongside volume elements are ignored
         // for topology; the tetrahedron boundary is extracted instead.
         raw.triangles.clear();
+        raw.quads.clear();
     }
     Ok(raw)
 }
@@ -350,11 +472,16 @@ fn tetra_signed_volume(a: Point3, b: Point3, c: Point3, d: Point3) -> f64 {
 /// Analyze a parsed raw mesh, extracting the boundary of tetrahedral meshes.
 pub fn analyze_raw(format: &str, raw: &RawMesh) -> MeshDocument {
     if raw.dimension == 2 {
-        let tris: Vec<[Point3; 3]> = raw
+        let mut tris: Vec<[Point3; 3]> = raw
             .triangles
             .iter()
             .map(|t| [raw.nodes[t[0]], raw.nodes[t[1]], raw.nodes[t[2]]])
             .collect();
+        for q in &raw.quads {
+            tris.push([raw.nodes[q[0]], raw.nodes[q[1]], raw.nodes[q[2]]]);
+            tris.push([raw.nodes[q[0]], raw.nodes[q[2]], raw.nodes[q[3]]]);
+        }
+        let elem_count = raw.triangles.len() + raw.quads.len();
         let boundary = analyze_triangles(&tris);
         let mut warnings = Vec::new();
         if boundary.boundary_edges > 0 {
@@ -379,8 +506,8 @@ pub fn analyze_raw(format: &str, raw: &RawMesh) -> MeshDocument {
             format: format.to_string(),
             dimension: 2,
             nodes: raw.nodes.len(),
-            elements: raw.triangles.len(),
-            triangles: raw.triangles.len(),
+            elements: elem_count,
+            triangles: elem_count,
             tetrahedra: 0,
             boundary,
             volume: None,
