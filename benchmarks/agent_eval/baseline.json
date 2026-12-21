@@ -1,21 +1,21 @@
 {
   "schema_version": "1",
-  "generated_at_unix": 1797660899,
-  "commit": "slice1-working-tree (fix-first slice, base fe8e858)",
-  "contract": "pre-v2 (fix-first slice applied)",
+  "generated_at_unix": 1797881499,
+  "commit": "ebcf8cd-dirty",
+  "contract": "v2",
   "mode": "scripted",
   "tasks": [
     {
       "name": "RT-A run example",
       "description": "Plan, approve and run the sphere example on CPU",
-      "calls": 3,
-      "target_calls": 3,
-      "stdout_bytes": 2302,
+      "calls": 2,
+      "target_calls": 2,
+      "stdout_bytes": 3350,
       "target_stdout_bytes": 4500,
-      "approx_tokens": 575,
+      "approx_tokens": 837,
       "failures": 0,
       "retries": 0,
-      "elapsed_ms": 4636,
+      "elapsed_ms": 1293,
       "source_reads": 0,
       "command_log": [
         {
@@ -27,13 +27,13 @@
             "--backend",
             "cpu",
             "--out",
-            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-6j0x9k8s/rt_a",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-igmi2gd4/rt_a",
             "--json"
           ],
           "exit": 0,
-          "stdout_bytes": 1125,
+          "stdout_bytes": 1732,
           "stderr_bytes": 0,
-          "elapsed_ms": 26
+          "elapsed_ms": 264
         },
         {
           "args": [
@@ -44,105 +44,83 @@
             "--backend",
             "cpu",
             "--out",
-            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-6j0x9k8s/rt_a",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-igmi2gd4/rt_a",
             "--json",
             "--approve",
-            "4742443cbb85227296a57d687ff648f38fd9b5c1b3a5533c46e6f797b4120778"
+            "fc3d52614b058d0acaa7f5d30dfb470027034fb4798fe2021b679fb7b690e4b6"
           ],
           "exit": 0,
-          "stdout_bytes": 719,
+          "stdout_bytes": 1618,
           "stderr_bytes": 0,
-          "elapsed_ms": 4606
-        },
-        {
-          "args": [
-            "result",
-            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-6j0x9k8s/rt_a",
-            "--json"
-          ],
-          "exit": 0,
-          "stdout_bytes": 458,
-          "stderr_bytes": 0,
-          "elapsed_ms": 4
+          "elapsed_ms": 1029
         }
       ]
     },
     {
       "name": "RT-B authoring check",
-      "description": "Inspect and validate the duct reference job",
-      "calls": 2,
-      "target_calls": 2,
-      "stdout_bytes": 435,
+      "description": "Check the duct reference job",
+      "calls": 1,
+      "target_calls": 1,
+      "stdout_bytes": 436,
       "target_stdout_bytes": 1500,
-      "approx_tokens": 108,
+      "approx_tokens": 109,
       "failures": 0,
       "retries": 0,
-      "elapsed_ms": 7,
+      "elapsed_ms": 4,
       "source_reads": 0,
       "command_log": [
         {
           "args": [
-            "inspect",
+            "check",
             "benchmarks/reference/duct_loss/job.json",
             "--json"
           ],
           "exit": 0,
-          "stdout_bytes": 394,
+          "stdout_bytes": 436,
           "stderr_bytes": 0,
           "elapsed_ms": 4
-        },
-        {
-          "args": [
-            "validate",
-            "benchmarks/reference/duct_loss/job.json",
-            "--json"
-          ],
-          "exit": 0,
-          "stdout_bytes": 41,
-          "stderr_bytes": 0,
-          "elapsed_ms": 3
         }
       ]
     },
     {
-      "name": "RT-C batch sweep",
+      "name": "RT-C sweep",
       "description": "Plan, approve and run two reference jobs",
       "calls": 2,
       "target_calls": 2,
-      "stdout_bytes": 1369,
+      "stdout_bytes": 1355,
       "target_stdout_bytes": 8000,
-      "approx_tokens": 342,
+      "approx_tokens": 338,
       "failures": 0,
       "retries": 0,
-      "elapsed_ms": 2276,
+      "elapsed_ms": 220,
       "source_reads": 0,
       "command_log": [
         {
           "args": [
-            "batch",
-            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-6j0x9k8s/batch/batch.json",
+            "sweep",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-igmi2gd4/batch/batch.json",
             "--plan",
             "--json",
             "--out-root",
-            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-6j0x9k8s/batch_runs"
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-igmi2gd4/batch_runs"
           ],
           "exit": 0,
-          "stdout_bytes": 1103,
+          "stdout_bytes": 1089,
           "stderr_bytes": 0,
-          "elapsed_ms": 4
+          "elapsed_ms": 6
         },
         {
           "args": [
-            "batch",
-            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-6j0x9k8s/batch/batch.json",
+            "sweep",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-igmi2gd4/batch/batch.json",
             "--json",
             "--out-root",
-            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-6j0x9k8s/batch_runs"
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-igmi2gd4/batch_runs"
           ],
           "exit": 0,
           "stdout_bytes": 266,
           "stderr_bytes": 0,
-          "elapsed_ms": 2272
+          "elapsed_ms": 214
         }
       ]
     },
@@ -151,12 +129,12 @@
       "description": "Plan, run and inspect a short non-converged cavity run",
       "calls": 3,
       "target_calls": 3,
-      "stdout_bytes": 2380,
-      "target_stdout_bytes": 4500,
-      "approx_tokens": 595,
+      "stdout_bytes": 6130,
+      "target_stdout_bytes": 6500,
+      "approx_tokens": 1532,
       "failures": 0,
       "retries": 0,
-      "elapsed_ms": 59,
+      "elapsed_ms": 36,
       "source_reads": 0,
       "command_log": [
         {
@@ -167,11 +145,11 @@
             "20",
             "--cpu",
             "--out",
-            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-6j0x9k8s/rt_d",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-igmi2gd4/rt_d",
             "--json"
           ],
           "exit": 0,
-          "stdout_bytes": 985,
+          "stdout_bytes": 1564,
           "stderr_bytes": 0,
           "elapsed_ms": 6
         },
@@ -183,48 +161,37 @@
             "20",
             "--cpu",
             "--out",
-            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-6j0x9k8s/rt_d",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-igmi2gd4/rt_d",
             "--json",
             "--approve",
-            "9f20904989486d43686518368ce85a816a8504f7cd0e00f5fd212531c0011958"
+            "96699e3b7a5873041656fb222a69b5373c6c1d6fa2d0e57c9f43e9fcbdee2179"
           ],
           "exit": 0,
-          "stdout_bytes": 686,
+          "stdout_bytes": 1429,
           "stderr_bytes": 0,
-          "elapsed_ms": 49
+          "elapsed_ms": 24
         },
         {
           "args": [
-            "status",
-            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-6j0x9k8s/rt_d",
+            "show",
+            "/var/folders/g8/ljmpg71538qc912yf7295l_80000gn/T/vortex-agent-eval-igmi2gd4/rt_d",
+            "--detail",
+            "checks",
             "--json"
           ],
           "exit": 0,
-          "stdout_bytes": 709,
+          "stdout_bytes": 3137,
           "stderr_bytes": 0,
-          "elapsed_ms": 4
+          "elapsed_ms": 6
         }
       ]
     }
   ],
   "totals": {
-    "calls": 10,
-    "stdout_bytes": 6486,
-    "approx_tokens": 1620,
+    "calls": 8,
+    "stdout_bytes": 11271,
+    "approx_tokens": 2816,
     "failures": 0,
-    "elapsed_ms": 6978
-  },
-  "opencode": {
-    "mode": "opencode",
-    "exit_code": 0,
-    "elapsed_ms": 25333,
-    "stdout_bytes": 45542,
-    "stderr_bytes": 0,
-    "stderr_tail": "",
-    "result_written": true,
-    "usage": {
-      "cost": 0.0
-    },
-    "tool_events": 10
+    "elapsed_ms": 1553
   }
 }

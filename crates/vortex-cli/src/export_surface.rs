@@ -377,7 +377,7 @@ pub fn cmd_export_surface(
         "points": manifest.points.len(),
         "fields_hash": fields_hash,
     });
-    if json {
+    if crate::contract::json_output(json) {
         println!("{}", compact_json(&summary)?);
     } else {
         println!(
